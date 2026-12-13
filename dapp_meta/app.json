@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "did": "did:bns:flux.lurenpluto",
+  "name": "flux",
+  "version": "0.1.0",
+  "owner": "did:bns:lurenpluto",
+  "author": "did:bns:lurenpluto",
+  "show_name": "Flux",
+  "categories": [
+    "web"
+  ],
+  "permissions": [],
+  "selector_type": "static",
+  "presentation": {
+    "title": {
+      "zh-CN": "Flux 灵感画室",
+      "en": "Flux"
+    },
+    "summary": {
+      "zh-CN": "从一张图或一句话出发，创作可复用的中英文图片、动画与视频提示词。",
+      "en": "Build reusable visual recipes and prompts for images, loops and video."
+    },
+    "description": {},
+    "icons": {},
+    "links": {
+      "app_icon_url": "/icon.svg"
+    },
+    "license": "MIT"
+  },
+  "service_config_tips": {
+    "storage_quota_mib": 256,
+    "buckets": {
+      "series": {
+        "kind": "data",
+        "data_policy": "app_data"
+      }
+    }
+  }
+}

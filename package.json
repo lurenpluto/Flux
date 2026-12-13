@@ -1,0 +1,14 @@
+{
+  "name": "flux-buckyos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/build.mjs && node scripts/serve.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:ui": "npm run build && node tests/ui.mjs",
+    "pack:ood": "node scripts/deploy-ood.mjs --build --check",
+    "deploy": "node scripts/deploy-ood.mjs",
+    "probe": "node scripts/deploy-ood.mjs --probe"
+  }
+}
