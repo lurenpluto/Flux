@@ -1,38 +1,65 @@
+import { aicc, timed } from './aicc.js'
+import { initial, parseSkill, stageFor, withSkill } from './preferences.js'
 import { aspects, pair } from './catalog.js'
-import { fromImage, handoff, restore, source } from './recipe.js'
+import { fromImage, handoff, source } from './recipe.js'
+import { objectStore, validate } from './objects.js'
 
 const APP = 'flux.lurenpluto.bns.did'
 export async function connect() {
   if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return {}
-  const { buckyos, bucket } = await import('./sdk/browser.mjs')
+  const { buckyos, bucket, ndn } = await import('./sdk/browser.mjs')
   await buckyos.initBuckyOS(APP)
   const account = await buckyos.getAccountInfo()
   if (!account?.user_id) return { login: () => buckyos.login() }
-  return services(buckyos, bucket, account.user_id)
+  return services(buckyos, bucket, account.user_id, ndn)
 }
 
-export function services(os, bucket, user) {
+export function services(os, bucket, user, ndn) {
   const zone = os.getZoneHostName()
   const id = bucket.userBucketId(APP, user, 'series')
   async function check() {
-    if ((await os.getAccountInfo())?.user_id !== user || os.getZoneHostName() !== zone) {
-      throw Error('BuckyOS 登录身份已变化，请刷新页面')
+    const current = await os.getAccountInfo()
+    if (!zone || current?.user_id !== user || os.getZoneHostName() !== zone) {
+      throw Object.assign(Error('BuckyOS 登录身份已变化，请刷新页面'), { halt: true })
     }
+    return current
   }
-  const key = (record) => 'versions/' + record.id + '.json'
+  const ai = aicc(os, APP, user, check)
   return {
     user,
-    scope: JSON.stringify([zone, user, APP]),
-    async save(record) {
+    resume: ai.resume,
+    catalog: ai.catalog,
+    preview: ai.preview,
+    async agents() {
       await check()
-      await os.getBucketClient().putBytes(id, key(record), JSON.stringify(record), {
-        contentType: 'application/json',
-        if_none_match: '*',
-      })
+      const data = await timed(os.getServiceRpcClient('control-panel').call('agent.list', {}), 8000)
+      await check()
+      return data.agents.filter((a) =>
+        a?.owner_user_id === user && a.install?.state === 'ready' &&
+        typeof a.agent_id === 'string' && /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(a.agent_id)
+      )
+        .map((a) => ({ id: a.agent_id, name: a.display_name || a.agent_id }))
     },
+    async manuals(agent) {
+      const call = async (method, params) => {
+        await check()
+        const result = await timed(os.getServiceRpcClient(agent).call(method, params), 8000)
+        await check()
+        return result
+      }
+      const rows = await call('skills.list', { kind: 'work' })
+      return rows.filter((r) => r?.enabled === true && r.kind === 'work' && typeof r.name === 'string')
+        .map(({ name, description }) => ({
+          name,
+          description,
+          read: async () => parseSkill(await call('behaviors.cmd_skill', { name }), name),
+        }))
+    },
+    scope: JSON.stringify([zone, user, APP]),
+    remote: ndn && objectStore(os, bucket, ndn, { app: APP, user, zone }, check),
     async pull(known, receive) {
       const client = os.getBucketClient()
-      let marker
+      let marker, failure
       do {
         await check()
         const list = await client.listObjects(id, { prefix: 'versions/', limit: 80, start_after: marker })
@@ -40,69 +67,88 @@ export function services(os, bucket, user) {
           const uuid = /^versions\/([\da-f-]{36})\.json$/.exec(item.key)?.[1]
           if (!uuid || known.has(uuid)) continue
           await check()
-          const r = await (await client.fetchObject(id, item.key)).json()
-          if (
-            r.id !== uuid || r.kind !== 'series' || !Number.isFinite(r.date) || typeof r.name !== 'string' ||
-            !r.name.trim() || r.name.length > 48
-          ) throw Error('云端系列版本无效')
-          await receive({
-            id: r.id,
-            kind: 'series',
-            name: r.name,
-            date: r.date,
-            recipe: restore(r.recipe),
-            cloud: true,
-          })
+          const response = await client.fetchObject(id, item.key)
+          await check()
+          let row
+          try {
+            const r = await response.json()
+            if (r.id !== uuid || r.kind !== 'series') throw Error('系列标识不符')
+            row = validate({
+              id: r.id,
+              kind: r.kind,
+              name: r.name,
+              date: r.date,
+              recipe: r.recipe,
+              legacy: true,
+            })
+          } catch {
+            failure ??= Error('旧版系列数据无效，请检查 ' + item.key)
+            continue
+          }
+          await receive(row)
+        }
+        if (marker && list.next_start_after && list.next_start_after <= marker) {
+          throw Error('旧系列分页游标无效')
         }
         marker = list.next_start_after
       } while (marker)
+      return failure
     },
-    async run(d, task) {
+    async run(d, task, report = () => {}, choice = initial()) {
       const picture = task === 'analyze' && source(d)
-      const content = [{ type: 'text', text: handoff(d, task) }]
+      report({ phase: picture ? '处理参考图' : '整理配方' })
+      const content = [{ type: 'text', text: withSkill(handoff(d, task), choice.skill) }]
       if (picture) {
-        const data = await imageData(picture, 1024)
+        const { data, width, height } = await imageData(picture, 1024)
+        report({ image: width + ' × ' + height + ' · ' + Math.ceil(data.length * 0.75 / 1024) + ' KB' })
         content.push({
           type: 'image',
-          source: { kind: 'base64', mime: 'image/jpeg', data_base64: data.split(',')[1] },
+          source: { kind: 'base64', mime: 'image/jpeg', data_base64: data },
         })
       }
-      await check()
-      const r = await os.getAiccClient().helperLlmChat({
-        logical_model: picture ? 'llm.vision' : 'llm.write',
-        execution_mode: 'immediate',
-        requirements: picture ? { vision: true } : {},
-        disable: { web_search: true },
-        max_output_tokens: 3600,
-        messages: [{ role: 'user', content }],
-      })
-      if (r.status === 'running') {
-        throw Error('模型转为后台任务 ' + r.task_id + '，请在任务中心查看结果并粘贴回填')
-      }
-      if (r.status !== 'succeeded') throw Error('AICC 未完成请求（' + (r.error?.code || r.status) + '）')
-      const text = r.message?.content.filter((c) => c.type === 'text').map((c) => c.text).join('').trim()
-      if (!text) throw Error('AICC 没有返回文本')
-      return text
+      return ai.invoke(content, report, stageFor(task, picture), choice)
     },
   }
 }
 
 export async function database(scope = 'local') {
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open('flux:' + scope, 1)
-    req.onupgradeneeded = () => req.result.createObjectStore('library', { keyPath: 'id' })
+    const req = indexedDB.open('flux:' + scope, 2)
+    req.onupgradeneeded = (e) => {
+      if (!e.oldVersion) req.result.createObjectStore('library', { keyPath: 'id' })
+      const guard = req.result.createObjectStore('revisions', { keyPath: 'stamp' })
+      guard.createIndex('uniqueRow', 'id', { unique: true })
+    }
+    req.onblocked = () => reject(Error('请关闭旧版 Flux 页面后刷新'))
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
-  const io = (action, arg) =>
-    new Promise((resolve, reject) => {
-      const tx = db.transaction('library', action === 'getAll' ? 'readonly' : 'readwrite')
-      const request = tx.objectStore('library')[action](arg)
-      tx.oncomplete = () => resolve(request.result)
-      tx.onabort = () => reject(tx.error)
-      if (action !== 'getAll') tx.commit?.()
-    })
-  return { put: (r) => io('put', r), remove: (id) => io('delete', id), all: () => io('getAll') }
+  db.onversionchange = () => db.close()
+  return {
+    all: () =>
+      new Promise((resolve, reject) => {
+        const req = db.transaction('library').objectStore('library').getAll()
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      }),
+    replace: (before, after) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(['library', 'revisions'], 'readwrite')
+        const store = tx.objectStore('library')
+        const guard = tx.objectStore('revisions')
+        if (before?.stamp) guard.delete(before.stamp)
+        guard.add({ id: after.id, stamp: after.stamp })
+        store.put(after)
+        tx.oncomplete = () => resolve()
+        tx.onabort = () =>
+          reject(
+            tx.error?.name === 'ConstraintError'
+              ? Error('另一标签页已更新。请导出当前配方后刷新页面')
+              : Error('本机存储不可用，请导出当前配方'),
+          )
+        tx.commit?.()
+      }),
+  }
 }
 
 function raster(img, edge) {
@@ -120,7 +166,12 @@ async function imageData(url, edge) {
   const img = new Image()
   img.src = url
   await img.decode()
-  return raster(img, edge).toDataURL('image/jpeg', .89)
+  const canvas = raster(img, edge)
+  return {
+    width: canvas.width,
+    height: canvas.height,
+    data: canvas.toDataURL('image/jpeg', .89).split(',')[1],
+  }
 }
 
 function palette(canvas) {
@@ -167,11 +218,46 @@ function palette(canvas) {
   return { colors, lighting }
 }
 
+const supportedImage = (type) => /^image\/(jpeg|webp|png|avif)$/i.test(type)
+export function pastedImage(data) {
+  const files = [...(data?.files ?? [])]
+  for (const item of data?.items ?? []) {
+    if (item.kind === 'file' && supportedImage(item.type)) {
+      const file = item.getAsFile()
+      if (file) return file
+    }
+  }
+  return files.find((file) => supportedImage(file.type))
+}
+export async function clipboardImage(shortcut) {
+  const hint = '请在创作台按 ' + shortcut + ' 粘贴图片'
+  if (!navigator.clipboard?.read) throw Error(hint)
+  let items
+  try {
+    items = await navigator.clipboard.read()
+  } catch {
+    throw Error('浏览器未允许读取剪贴板，' + hint)
+  }
+  for (const item of items) {
+    const type = item.types.find(supportedImage)
+    if (type) {
+      try {
+        return await item.getType(type)
+      } catch {
+        throw Error('无法读取剪贴板图片，' + hint)
+      }
+    }
+  }
+  throw Error('剪贴板里没有可用图片。请在网页上选择「复制图片」，再粘贴。')
+}
+
 export async function upload(file) {
-  if (file.size > 20 * 1024 * 1024 || !/^image\/(jpeg|webp|png|avif)$/i.test(file.type)) {
+  if (file.size > 20 * 1024 * 1024 || !supportedImage(file.type)) {
     throw Error('请选择 20 MB 以内的 JPG、PNG、WebP 或 AVIF 图片')
   }
-  const img = await createImageBitmap(file)
+  const img = await createImageBitmap(file).catch(() => {
+    throw Error('无法解码图片，请换一张 JPG、PNG、WebP 或 AVIF 图片')
+  })
   try {
     const delta = (s) => {
       const [w, h] = s.split(':')
@@ -180,7 +266,13 @@ export async function upload(file) {
     const aspect = [...aspects].sort((a, b) => delta(a) - delta(b))[0]
     const photo = raster(img, 1440).toDataURL('image/jpeg', .89)
     const { colors, lighting } = palette(raster(img, 80))
-    return fromImage(photo, colors, aspect, file.name.replace(/\.[^.]+$/, '').trim(), lighting)
+    return fromImage(
+      photo,
+      colors,
+      aspect,
+      file.name?.replace(/\.[^.]+$/, '').trim() || '剪贴板图片',
+      lighting,
+    )
   } finally {
     img.close()
   }

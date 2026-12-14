@@ -1,35 +1,155 @@
 import { aspects, scenes } from './catalog.js'
 import { needsScene, restore, start, vary, visible } from './recipe.js'
+import { Library } from './library.js'
 import { initIcons } from './icons.js'
-import { connect, database, upload } from './platform.js'
+import { clipboardImage, connect, database, pastedImage, upload } from './platform.js'
 import { $, showFields, showLibrary, showPicture, showPrompt } from './view.js'
+import { openSettings } from './settings.js'
+import { initial } from './preferences.js'
 import * as ui from './dialogs.js'
 
 let os = {}, db, d = start(), tab = 'studio', negative = false, filter = false, series = '', snapshot = ''
-const records = [], undo = [], redo = []
+let library, records = [], parent = null, busy = false, again = false, timer, problem = '', lastSync = ''
+const undo = [], redo = []
 const popup = $('#popup')
+const settingsDialog = $('#settings')
+const modalOpen = () => popup.open || settingsDialog.open
+const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
 const warn = (e) => ui.toast(e?.message || '操作失败，请重试')
 const timestamp = () => Date.now()
 let latest = 0
 
-function notifySaved(record) {
-  if (!db) return
-  db.put(record).catch(() => ui.toast('本机空间不足或存储不可用，请导出创作包'))
+function status() {
+  if (!os.user) return
+  const el = $('#account')
+  const conflicts = library?.conflicts.size
+  const failed = problem || library?.error || !db
+  const title = !db
+    ? '临时会话'
+    : library.waiting
+    ? '启用同步'
+    : conflicts
+    ? conflicts + ' 项冲突'
+    : failed
+    ? '同步异常'
+    : busy
+    ? '同步中'
+    : library.pending
+    ? '待同步 ' + library.pending
+    : lastSync
+    ? '已同步'
+    : '连接中'
+  el.className = failed || conflicts || library?.waiting
+    ? 'warning'
+    : busy || library.pending
+    ? 'pending'
+    : 'online'
+  el.title = os.user + ' · ' + title
+  el.replaceChildren(document.createElement('span'), title)
+}
+function refresh(row) {
+  records = library.records
+  if (row?.id === 'draft' && library.rows.get('draft')?.recipe === row.recipe) {
+    d = row.recipe
+    snapshot = row.snapshot
+    parent = row.parent
+    negative = false
+    latest++
+    undo.length = redo.length = 0
+    if (tab === 'studio') render()
+  }
+  if (tab === 'history' || tab === 'series') {
+    if (series && !records.some((r) => r.kind === 'series' && r.name === series)) series = ''
+    showLibrary(tab, records, series, filter, os.user)
+  } else if (tab === 'studio') showPrompt(d, negative, !!historyRow()?.star)
+}
+function schedule(delay = 550) {
+  if (!os.remote || !library || library.error || library.waiting) return
+  clearTimeout(timer)
+  timer = setTimeout(synchronize, delay)
+}
+async function synchronize() {
+  if (busy) {
+    again = true
+    return
+  }
+  if (!library || library.waiting || library.error || modalOpen()) return
+  busy = true
+  status()
+  try {
+    await library.sync()
+    problem = ''
+    lastSync = new Date().toLocaleTimeString('zh-CN')
+    if (!modalOpen()) {
+      const count = records.length
+      trim()
+      if (count !== records.length) refresh()
+    }
+  } catch (e) {
+    problem = e.code ? '存储请求失败（' + e.code + '）' : e.message || '请检查网络和 BuckyOS 登录状态'
+  } finally {
+    busy = false
+    status()
+    if (again) {
+      again = false
+      schedule(100)
+    }
+  }
+}
+function syncDialog() {
+  const conflict = library?.conflicts.values().next().value
+  if (library?.waiting) {
+    return ui.migrate(os.user, async () => {
+      await library.enable()
+      ui.close()
+      schedule(0)
+    })
+  }
+  if (conflict) {
+    return ui.conflict(conflict, async (choice) => {
+      await library.resolve(conflict, choice)
+      ui.close()
+      status()
+      schedule(0)
+      ui.toast(choice === 'both' ? '已保留两份记录' : '已选择版本，将重新核对 OOD')
+    })
+  }
+  ui.account(os, library?.error?.message || problem, lastSync, library?.pending)
+}
+function notifySaved(row) {
+  if (!library) return
+  const writing = library.edit(row)
+  status()
+  writing.then(() => schedule()).catch((e) => {
+    status()
+    warn(e)
+  })
 }
 function drop(id) {
-  const index = records.findIndex((r) => r.id === id)
-  if (index >= 0) records.splice(index, 1)
-  db?.remove(id).catch(warn)
+  const row = byId(id)
+  if (!row) return
+  records.splice(records.indexOf(row), 1)
+  notifySaved({ id, kind: row.kind, deleted: true })
 }
 function trim() {
+  if (library?.waiting) return
   for (const old of records.filter((r) => r.kind === 'history' && !r.star).slice(30)) {
-    if (old.id !== snapshot) drop(old.id)
+    if (old.id !== snapshot && !library?.conflicts.has(old.id) && !library?.rows.get(old.id)?.pending) {
+      drop(old.id)
+    }
   }
 }
 function remember() {
-  const record = { id: crypto.randomUUID(), kind: 'history', date: timestamp(), recipe: d, star: false }
+  const record = {
+    id: crypto.randomUUID(),
+    kind: 'history',
+    date: timestamp(),
+    recipe: d,
+    parent,
+    star: false,
+  }
   records.unshift(record)
   snapshot = record.id
   notifySaved(record)
@@ -37,7 +157,7 @@ function remember() {
   return record
 }
 function draft() {
-  notifySaved({ id: 'draft', recipe: d, snapshot })
+  notifySaved({ id: 'draft', kind: 'draft', recipe: d, snapshot, parent })
 }
 function render(changes = []) {
   $('[data-act="undo"]').disabled = !undo.length
@@ -67,15 +187,16 @@ function navigate(name, group = '') {
   else render()
   globalThis.scrollTo(0, 0)
 }
-function update(next, track = true, addHistory = true, restoreId = '') {
+function update(next, track = true, addHistory = true, restoreId = '', origin = parent) {
   const prev = d
   if (track) {
     if (!historyRow()) remember()
-    undo.push({ d, snapshot })
+    undo.push({ d, snapshot, parent })
     if (undo.length > 25) undo.shift()
     redo.length = 0
   }
   d = next
+  parent = origin
   negative = false
   snapshot = restoreId
   if (addHistory) remember()
@@ -86,9 +207,9 @@ function update(next, track = true, addHistory = true, restoreId = '') {
 }
 function travel(stack, opposite) {
   if (!stack.length) return
-  opposite.push({ d, snapshot })
+  opposite.push({ d, snapshot, parent })
   const last = stack.pop()
-  update(last.d, false, false, last.snapshot)
+  update(last.d, false, false, last.snapshot, last.parent)
 }
 function tweak(patch) {
   d = { ...d, ...patch }
@@ -97,15 +218,21 @@ function tweak(patch) {
   render()
 }
 function choose(s) {
-  update({ ...start(s), format: d.format, aspect: d.aspect, lang: d.lang })
+  update({ ...start(s), format: d.format, aspect: d.aspect, lang: d.lang }, true, true, '', null)
 }
 function changeSource(recipe) {
-  update({
-    ...recipe,
-    format: d.format,
-    lang: d.lang,
-    aspect: recipe.kind === 'image' ? recipe.aspect : d.aspect,
-  })
+  update(
+    {
+      ...recipe,
+      format: d.format,
+      lang: d.lang,
+      aspect: recipe.kind === 'image' ? recipe.aspect : d.aspect,
+    },
+    true,
+    true,
+    '',
+    null,
+  )
 }
 function surprise() {
   const now = new Date()
@@ -120,11 +247,12 @@ function surprise() {
   let seed = (day * 37 + offset * 53) >>> 0
   const draw = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296)
   const gift = vary({ ...start(next), format: d.format, lang: d.lang, aspect: d.aspect }, '', draw)
-  update(gift)
+  update(gift, true, true, '', null)
   ui.toast('今日惊喜 · ' + next.title + '，试试这个新故事')
 }
 function toggleStar(row) {
-  row.star = !row.star
+  row = { ...row, star: !row.star }
+  records[records.findIndex((r) => r.id === row.id)] = row
   notifySaved(row)
   if (tab === 'studio') {
     draft()
@@ -132,69 +260,82 @@ function toggleStar(row) {
     ui.toast(row.star ? '已收藏到历史记录' : '已取消收藏')
   } else showLibrary(tab, records, series, filter, os.user)
 }
-async function save(name, backup) {
-  const r = { id: crypto.randomUUID(), kind: 'series', date: timestamp(), recipe: d, name }
-  if (!db && !backup) throw Error('浏览器存储不可用，请先导出创作包')
-  if (db) await db.put(r)
-  records.unshift(r)
-  if (backup) {
-    try {
-      await os.save(r)
-      r.cloud = true
-      notifySaved(r)
-    } catch {
-      ui.toast(db ? '已保存到本机，BuckyOS 备份失败，请检查登录或配额' : '保存失败，请导出创作包')
-      return
-    }
-  }
-  ui.toast(backup ? '已保存并备份到 BuckyOS' : '已保存到「' + name + '」')
-}
-async function pull(button) {
-  button.disabled = true
-  let count = 0
+async function save(name) {
+  if (!db) throw Error('浏览器存储不可用，请先导出创作包')
+  const r = { id: crypto.randomUUID(), kind: 'series', date: timestamp(), recipe: d, name, parent }
   try {
-    await os.pull(new Set(records.map((r) => r.id)), async (r) => {
-      if (!db) throw Error('浏览器存储不可用')
-      await db.put(r)
-      records.push(r)
-      count++
-    })
-    ui.toast(count ? '已取回 ' + count + ' 个系列版本' : '没有新版本')
-  } catch {
-    ui.toast('云端读取未完成，已取回 ' + count + ' 个版本，请检查登录状态后重试')
+    await library.edit(r)
   } finally {
-    records.sort((a, b) => b.date - a.date)
-    if (tab === 'series') showLibrary(tab, records, series, filter, os.user)
+    status()
   }
+  records = library.records
+  schedule(0)
 }
-async function image(file) {
+function pull() {
+  if (!db) return warn(Error('本机存档不可用，请导出后刷新'))
+  if (popup.open) ui.close()
+  if (library.waiting || library.conflicts.size) return syncDialog()
+  library.migrated = false
+  schedule(0)
+}
+async function image(file, pasted = false) {
   if (!file) return
   const token = ++latest
   try {
-    const recipe = await upload(file)
+    const recipe = await upload(pasted ? new File([file], '剪贴板图片', { type: file.type }) : file)
     if (latest !== token) return
     changeSource(recipe)
-    ui.toast('已在本地提取配色和画幅，未发送图片')
+    ui.toast(os.user ? '配色和画幅已提取，参考图副本将同步到 OOD' : '已在本地提取配色和画幅，未发送图片')
   } catch (e) {
     warn(e)
   }
 }
-function modalTask(external) {
-  const task = d.kind === 'scene' ? 'vary' : 'analyze'
-  ui.assistant(d, os, (next) => update(next), external, task)
+const preference = (stage) => library?.rows.get('ai-' + stage)?.choice ?? initial()
+function settings(stage = 'vision', after) {
+  openSettings(os, stage, preference, async (k, choice) => {
+    if (!db || !library) throw Error('浏览器存储不可用，暂时无法保存设置')
+    const id = 'ai-' + k
+    if (library.conflicts.has(id)) throw Error('这一步的设置存在冲突，请先从同步状态中选择一个版本')
+    await library.edit({ id, kind: 'ai', choice })
+    status()
+  }, () => {
+    if (after) after()
+    else ui.toast('AI 设置已保存，下次调用生效')
+    schedule(0)
+  })
+}
+function modalTask(task) {
+  const original = d, origin = parent
+  ui.assistant(
+    d,
+    os,
+    task,
+    (next) => {
+      if (
+        original !== d &&
+        !globalThis.confirm('创作台已更新。要将这次 AI 结果作为新版本打开吗？当前配方可从历史中恢复。')
+      ) return false
+      update(next, true, true, '', origin)
+      return true
+    },
+    preference,
+    settings,
+  )
 }
 const actions = {
+  settings: () => settings(),
   studio: () => navigate('studio'),
   gallery: () => navigate('gallery'),
   today: surprise,
   upload: () => $('#file').click(),
+  paste: async () => image(await clipboardImage(pasteShortcut), true),
   idea: () => ui.idea(d, changeSource),
   undo: () => travel(undo, redo),
   redo: () => travel(redo, undo),
   expand: () => ui.expand(d),
-  account: () => ui.account(os),
+  account: syncDialog,
+  object: (b) => ui.objectDetails(byId(b.dataset.id)),
   save: () => ui.saveSeries(d, records, os.user, save),
-  shuffle: () => update(vary(d)),
   roll: (b) => update(vary(d, b.dataset.key)),
   lock: (b) => {
     const k = b.dataset.key
@@ -202,8 +343,10 @@ const actions = {
     tweak({ locks })
     $('#fields [data-act="lock"][data-key="' + k + '"]').focus({ preventScroll: true })
   },
-  ai: () => modalTask(false),
-  external: () => modalTask(true),
+  ai: (b) => modalTask(b.dataset.task),
+  alternate: (b) => modalTask(b.dataset.task),
+  polish: () => modalTask('polish'),
+  reopen: () => ui.reopen(),
   edit: () => ui.editPrompt(d, (n) => update(n)),
   copy: async () => {
     await ui.copy($('#prompt').textContent)
@@ -217,7 +360,7 @@ const actions = {
   bookmark: (b) => toggleStar(byId(b.dataset.id)),
   remove: (b) => {
     const r = byId(b.dataset.id)
-    ui.remove(r, () => {
+    ui.remove(r, os.user, () => {
       drop(r.id)
       if (series && !records.some((t) => t.kind === 'series' && t.name === series)) series = ''
       showLibrary(tab, records, series, filter, os.user)
@@ -253,40 +396,60 @@ async function handle(b) {
     ui.toast('已复制 ' + color)
   } else if (open) {
     const r = byId(open)
-    update(r.recipe, true, r.kind !== 'history', r.kind === 'history' ? open : '')
+    update(
+      r.recipe,
+      true,
+      r.kind !== 'history',
+      r.kind === 'history' ? open : '',
+      r.kind === 'series' ? r.rev?.obj_id ?? null : r.parent ?? null,
+    )
   } else if (name) navigate('series', name)
   else if (Object.hasOwn(actions, act)) await actions[act](b)
 }
 
 async function boot() {
   initIcons()
+  const paste = $('[data-act="paste"]')
+  paste.querySelector('kbd').textContent = pasteShortcut
+  paste.title = '粘贴图片 · ' + pasteShortcut
   $('#aspect').innerHTML = aspects.map((a) => `<option>${a}</option>`).join('')
   try {
     os = await connect()
   } catch {
     os = { error: true }
   }
-  if (os.user) {
-    $('#account').className = 'online'
-    $('#account').replaceChildren(document.createElement('span'), os.user)
+  if (os.error) {
+    $('#account').className = 'warning'
+    $('#account').replaceChildren(document.createElement('span'), '连接异常')
   } else if (os.login) $('#account').replaceChildren(document.createElement('span'), '登录 BuckyOS')
   try {
     db = await database(os.scope)
-    const rows = await db.all()
-    for (const r of rows) {
-      r.recipe = restore(r.recipe)
-      if (r.id === 'draft') {
-        d = r.recipe
-        snapshot = r.snapshot
-      } else records.push(r)
+    library = new Library(db, os, await db.all(), refresh, modalOpen)
+    records = library.records
+    const active = library.rows.get('draft')
+    if (active) {
+      d = active.recipe
+      snapshot = active.snapshot
+      parent = active.parent ?? null
     }
-    records.sort((a, b) => b.date - a.date)
-  } catch {
+  } catch (e) {
     db = null
+    problem = e.message
     ui.toast('本机存档不可用，当前为临时会话，请导出创作包')
   }
   $('#loading').hidden = true
   navigate('studio')
+  status()
+  if (library && os.remote) {
+    if (library.waiting) syncDialog()
+    else schedule(0)
+    for (const event of ['online', 'focus']) globalThis.addEventListener(event, () => schedule(60))
+    document.addEventListener('visibilitychange', () => schedule(0))
+    for (const el of [settingsDialog, popup]) el.addEventListener('close', () => schedule(200))
+    setInterval(() => {
+      if (!document.hidden && !busy) schedule(0)
+    }, 20000)
+  }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button')
     if (b && !b.disabled) handle(b).catch(warn)
@@ -314,22 +477,31 @@ async function boot() {
       const doc = JSON.parse(await file.text())
       const next = restore(doc.recipe || doc)
       ui.close()
-      update(next)
+      update(next, true, true, '', null)
       ui.toast('已导入配方')
     } catch (e) {
       ui.toast(e instanceof SyntaxError ? '文件不是有效 JSON' : e.message)
     }
   }
   globalThis.addEventListener('paste', (e) => {
-    if (!popup.open && tab === 'studio' && e.clipboardData.files.length) {
+    if (
+      modalOpen() || tab !== 'studio' ||
+      e.target.closest?.('textarea,input:not([type=checkbox]),[contenteditable]')
+    ) return
+    const file = pastedImage(e.clipboardData)
+    if (file) {
       e.preventDefault()
-      image(e.clipboardData.files[0])
+      image(file, true)
+    } else if (
+      e.clipboardData?.types.includes('text/html') || e.clipboardData?.types.includes('text/uri-list')
+    ) {
+      ui.toast('请在网页上选择「复制图片」，再粘贴到创作台')
     }
   })
   globalThis.addEventListener('dragover', (e) => {
     if (!e.dataTransfer.types.includes('Files')) return
     e.preventDefault()
-    if (!popup.open && tab === 'studio') $('#picture').classList.add('over')
+    if (!modalOpen() && tab === 'studio') $('#picture').classList.add('over')
   })
   globalThis.addEventListener('dragleave', (e) => {
     if (!e.relatedTarget) $('#picture').classList.remove('over')
@@ -337,10 +509,10 @@ async function boot() {
   globalThis.addEventListener('drop', (e) => {
     e.preventDefault()
     $('#picture').classList.remove('over')
-    if (!popup.open) image(e.dataTransfer.files[0])
+    if (!modalOpen()) image(e.dataTransfer.files[0])
   })
   globalThis.addEventListener('keydown', (e) => {
-    if (!popup.open && tab === 'studio' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+    if (!modalOpen() && tab === 'studio' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault()
       if (e.shiftKey) actions.redo()
       else actions.undo()

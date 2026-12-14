@@ -9,6 +9,12 @@ export const dimensions = {
 }
 export const formats = { image: '图片', loop: '循环动画', video: '短视频' }
 export const levels = ['微调', '延伸', '变奏', '惊喜']
+export const variationDirections = [
+  '只改动一个未锁定的细节，其余内容保持原样',
+  '在相同的地点和画风下，构思前后相邻的时刻或附近的新故事',
+  '围绕原主题变换场景、构图与情节，协调相关的光线和动态',
+  '大胆重构未锁定的部分，让新元素组成一个空间、光影和情节自洽的画面',
+]
 export const aspects = ['9:16', '16:9', '1:1', '3:4', '4:3', '4:5', '21:9', '9:20']
 export const pair = (zh, en = '') => ({ zh, en })
 

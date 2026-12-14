@@ -1,4 +1,4 @@
-import { aspects, dimensions, extra, formats, levels, pair, scenes } from './catalog.js'
+import { aspects, dimensions, extra, formats, levels, pair, scenes, variationDirections } from './catalog.js'
 
 export const keys = Object.keys(dimensions)
 export const visible = (d) => keys.filter((k) => k !== 'motion' || d.format !== 'image')
@@ -318,7 +318,8 @@ export function handoff(d, task) {
       ? (source(d)
         ? '分析我随附的参考图。观察物体、材质、前中远景、光源和色彩，不要照抄示例。'
         : '把下面的原始想法扩展成可绘制的完整场景。')
-      : '基于当前配方产生一个新创意。变化幅度为' + levels[d.level] + '，保留这些锁定字段 ' +
+      : '基于当前配方产生一个新创意。变化幅度为' + levels[d.level] + '。' + variationDirections[d.level] +
+        '。保留这些锁定字段 ' +
         d.locks.join(', ') + '。锁定项若缺少英文，只补上对应翻译。替换相关元素，避免材质或时空冲突。') +
     '\n' + seed +
     '\n返回严格 JSON，形如 {"insight":"最值得保留的三个视觉特征","fields":{"style":{"zh":"…","en":"…"}}}。fields 必须完整包含 ' +

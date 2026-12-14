@@ -1,5 +1,5 @@
 import { icon } from './icons.js'
-import { dimensions, formats, levels, scenes } from './catalog.js'
+import { dimensions, formats, levels, scenes, variationDirections } from './catalog.js'
 import { generate, label, missingEnglish, needsScene, scope, source, visible } from './recipe.js'
 
 export const $ = (selector) => document.querySelector(selector)
@@ -91,7 +91,7 @@ export function showFields(d, changes) {
         <span class="field-label">${icon(k)}${name}</span>
         <span class="value">${esc(summary(text, k))}</span>${icon('down')}
       </button>
-      ${small('roll', '只换' + name, 'roll', `data-key="${k}" ${lock ? 'disabled' : ''}`)}
+      ${small('roll', '从内置选项中更换' + name, 'roll', `data-key="${k}" ${lock ? 'disabled' : ''}`)}
       ${
       small(
         'lock',
@@ -104,13 +104,17 @@ export function showFields(d, changes) {
   }).join('')
   $('.levels').innerHTML = levels.map((v, i) =>
     `<button data-level="${i}" aria-pressed="${d.level === i}" title="${
-      ['优先改变一个小细节', '探索同一主题周边的故事', '更换场景、故事和构图', '重新组合所有未锁定项'][i]
+      variationDirections[i]
     }">${v}</button>`
   ).join('')
-  const locked = list.every((k) => d.locks.includes(k))
-  $('[data-act="shuffle"]').disabled = locked
-  $('[data-act="shuffle"] span').textContent = locked ? '已全部锁定' : '换一组灵感'
-  $('[data-act="ai"] span').textContent = d.kind === 'image' ? 'AI 识图' : 'AI 辅助'
+  const analyze = d.kind === 'text' ? '拆解想法' : '识图'
+  const first = needsScene(d) || (d.kind === 'text' && !d.insight)
+  for (const [action, identify] of [['ai', first], ['alternate', !first]]) {
+    const el = $('[data-act="' + action + '"]')
+    el.dataset.task = identify ? 'analyze' : 'vary'
+    el.querySelector('span').textContent = (action === 'alternate' ? 'AI ' : '') +
+      (identify ? analyze : '创意衍生')
+  }
 }
 
 export function showPrompt(d, negative, favorite) {
@@ -129,7 +133,7 @@ export function showPrompt(d, negative, favorite) {
     if (d.ref) notices.push('使用时请附上参考图')
     if (needsScene(d)) notices.push('已提取色板，可使用 AI 识图或手动填写场景')
     if (!d.edits[scope(d)] && d.lang === 'en' && missingEnglish(d)) {
-      notices.push('尚未翻译的自定义项保留原文，可使用 AI 润色或手动补全')
+      notices.push('自定义描述保留原文，可使用 AI 润色生成英文版')
     }
     if (d.edits[scope(d)]) notices.push('已使用编辑版，变更配方后会重新组合')
   }
@@ -137,6 +141,7 @@ export function showPrompt(d, negative, favorite) {
   $('#notice').textContent = notices.join(' · ')
   $('#prompt').textContent = generate(d, negative ? 'negative' : d.lang)
   $('[data-act="edit"]').hidden = negative
+  $('[data-act="polish"]').hidden = negative
   pressed($('[data-act="star"]'), favorite)
   $('[data-act="star"]').title = favorite ? '取消收藏' : '收藏当前版本'
 }
@@ -157,7 +162,7 @@ export function showLibrary(tab, records, series, filter, user) {
   const actions = gallery
     ? button('today', '今日惊喜', 'primary', 'spark')
     : saved
-    ? (user ? button('pull', '取回云端版本', '', 'out') : '') + button('import', '导入配方', '', 'upload')
+    ? (user ? button('pull', '立即同步', '', 'roll') : '') + button('import', '导入配方', '', 'upload')
     : `<div class="seg">
       <button data-act="all" aria-pressed="${!filter}">全部</button>
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>
@@ -201,7 +206,9 @@ export function showLibrary(tab, records, series, filter, user) {
           label(r.recipe),
           formats[r.recipe.format] + ' · ' + r.recipe.aspect + ' · ' + time(r.date),
           `<div class="line"><span class="sub">${
-            saved ? (r.cloud ? '已备份到 BuckyOS' : '本机版本') : esc(r.recipe.title)
+            saved
+              ? (user ? (r.rev && !r.pending ? '已同步至 OOD' : '等待同步') : '本机版本')
+              : esc(r.recipe.title)
           }</span><div class="group">
           ${
             !saved
@@ -211,9 +218,11 @@ export function showLibrary(tab, records, series, filter, user) {
                 'star',
                 `data-id="${r.id}" aria-pressed="${!!r.star}"`,
               )
+              : r.rev && !r.pending
+              ? small('object', '查看作品对象', 'object', `data-id="${r.id}"`)
               : ''
           }
-          ${small('remove', '移除本机记录', 'bin', `data-id="${r.id}"`)}
+          ${small('remove', user ? '从所有设备移除' : '移除本机记录', 'bin', `data-id="${r.id}"`)}
         </div></div>`,
         )
       ).join('')

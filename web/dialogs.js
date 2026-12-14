@@ -1,5 +1,7 @@
-import { dimensions, formats } from './catalog.js'
+import { dimensions, formats, levels, variationDirections } from './catalog.js'
 import { applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, scope, source } from './recipe.js'
+import { describe, stageFor, stages, withSkill } from './preferences.js'
+import { icon } from './icons.js'
 import { $, button, esc } from './view.js'
 
 const dialog = $('#popup')
@@ -118,32 +120,29 @@ export function field(d, k, accept) {
           esc(v.zh.split(/[，。]/)[0].slice(0, 14))
         }</button>`
       ).join('') + '</div>' +
-      area('zh', '中文描述', value.zh) + area('en', '英文描述（选填）', value.en) + confirm('应用修改'),
+      area('description', '描述', value.zh, 5) + confirm('应用修改'),
   )
-  const zh = $('#zh'), en = $('#en')
-  let matched = value
-  for (const el of document.querySelectorAll('[data-pick]')) {
-    el.onclick = () => {
-      matched = list[el.dataset.pick]
-      zh.value = matched.zh
-      en.value = matched.en
-      for (const b of document.querySelectorAll('[data-pick]')) {
-        b.setAttribute('aria-pressed', String(b === el))
-      }
+  const input = $('#description')
+  const picks = [...document.querySelectorAll('[data-pick]')]
+  input.oninput = () => {
+    for (const b of picks) {
+      b.setAttribute('aria-pressed', String(list[b.dataset.pick].zh === input.value.trim()))
     }
   }
-  zh.oninput = () => {
-    if (en.value === matched.en) en.value = ''
-    if (zh.value === matched.zh && !en.value) en.value = matched.en
-    for (const b of document.querySelectorAll('[data-pick]')) {
-      b.setAttribute('aria-pressed', String(list[b.dataset.pick].zh === zh.value))
+  for (const el of picks) {
+    el.onclick = () => {
+      input.value = list[el.dataset.pick].zh
+      input.oninput()
+      input.focus()
     }
   }
   on('submit', () => {
-    if (!zh.value.trim()) throw Error('请填写中文描述')
-    const v = { zh: zh.value.trim(), en: en.value.trim() }
+    const text = input.value.trim()
+    if (!text) throw Error('请填写描述')
     close()
-    if (v.zh !== value.zh || v.en !== value.en) accept({ ...d, fields: { ...d.fields, [k]: v }, edits: {} })
+    if (text === value.zh) return
+    const v = list.find((item) => item.zh === text) ?? { zh: text, en: '' }
+    accept({ ...d, fields: { ...d.fields, [k]: v }, edits: {} })
   })
 }
 
@@ -190,12 +189,9 @@ export function saveSeries(d, records, user, save) {
     <div class="tags">${
       names.slice(0, 6).map((n) => `<button data-name="${esc(n)}">${esc(n)}</button>`).join('')
     }</div>
-    <p>同名系列会新增一个版本，保留参考、配方和提示词。</p>
-    ${
-      user
-        ? '<label class="switch"><input type="checkbox" id="backup" checked>同时备份到我的 BuckyOS 应用桶（含参考图副本）</label>'
-        : ''
-    }
+    <p>同名系列会新增一个版本，保留参考、配方和提示词。${
+      user ? '启用同步后，作品和参考图副本会保存到你的 OOD。' : ''
+    }</p>
     ${confirm('保存版本')}`,
   )
   $('#name').select()
@@ -205,9 +201,9 @@ export function saveSeries(d, records, user, save) {
   on('submit', async () => {
     const name = $('#name').value.trim()
     if (!name) throw Error('请填写系列名')
-    const backup = !!$('#backup')?.checked
+    await save(name)
     close()
-    await save(name, backup)
+    toast('已保存到「' + name + '」')
   })
 }
 
@@ -234,107 +230,403 @@ export function exportWork(d) {
   if (source(d)) on('download', () => reference(d))
 }
 
-export function assistant(d, os, accept, external = false, task = 'analyze') {
-  modal(
-    external ? '交给外部模型' : 'AI 辅助创作',
-    `
-    <label class="stack">创作阶段<select id="task">
-      <option value="analyze">理解风格 · ${source(d) ? '分析参考图' : '拆解想法'}</option>
-      <option value="vary">创意衍生 · 保留锁定项</option>
-      <option value="polish">润色提示词 · 中英文</option>
-    </select></label>
-    <div id="stage"></div>
-    <details ${external || !os.user ? 'open' : ''}><summary>外部模型任务说明</summary>
-      <textarea aria-label="任务说明" readonly rows="5" id="instruction"></textarea>
-    </details>
-    <div class="group" id="transfer"></div>
-    ${area('reply', '返回结果（JSON）', '', 4, 40000)}
-    ${footer(button('submit', '检查结果并应用', 'ink', 'check'))}`,
-  )
-  const select = $('#task')
-  select.value = task
-  const reply = $('#reply')
-  reply.placeholder = '粘贴外部模型的回答，或使用 BuckyOS AI 填充…'
-  function stage() {
-    const image = task === 'analyze' && source(d)
-    $('#stage').innerHTML = `<p>${image ? '识图时需要同时提供参考图。' : ''}${
-      task === 'analyze' ? '分析将重新提取所有配方项。' : ''
-    }${
-      !os.user
-        ? '当前可复制说明，在外部模型中完成任务后将 JSON 粘贴回来。'
-        : '点击调用后，' + (image ? '参考图和任务说明' : '文字任务') +
-          '将经 AICC 发送到已配置的模型，可能产生费用。'
-    }</p>`
-    $('#instruction').value = handoff(d, task)
-    $('#transfer').innerHTML = button('brief', '复制任务说明', 'small', 'copy') +
-      (image ? button('download', '参考图', 'small', 'out') : '') +
-      (os.user ? button('run', '调用 BuckyOS AI', 'small primary', 'spark') : '')
-    on('brief', async () => {
-      await copy($('#instruction').value)
-      $('#body [data-act="brief"]').textContent = '已复制'
-    })
-    if (image) on('download', () => reference(d))
-    if (os.user) {
-      on('run', async () => {
-        const el = $('#body [data-act="run"]')
-        select.disabled = true
-        reply.readOnly = true
-        $('#error').hidden = true
-        el.textContent = '正在请求模型…'
-        try {
-          reply.value = await os.run(d, task)
-          if (reply.isConnected) reply.focus()
-        } catch (e) {
-          if (el.isConnected) toast('AI 请求失败，仍可复制任务到外部模型。' + String(e.message).slice(0, 160))
-        } finally {
-          el.textContent = '调用 BuckyOS AI'
-          select.disabled = false
-          reply.readOnly = false
-        }
-      })
-    }
-  }
-  stage()
-  select.onchange = () => {
-    if (reply.value.trim() && !globalThis.confirm('切换阶段会清空尚未应用的返回结果，继续吗？')) {
-      select.value = task
-      return
-    }
-    task = select.value
-    reply.value = ''
-    $('#error').hidden = true
-    stage()
-  }
-  on('submit', () => {
-    const next = applyAnswer(d, reply.value, task)
-    close()
-    accept(next)
-    toast('已应用结果，可撤销或从历史记录恢复')
-  })
+const dock = $('#aiDock')
+let active
+export function reopen() {
+  if (!active) return
+  modal('BuckyOS AI', '')
+  $('#body').append(active.panel)
+  dock.hidden = true
+}
+dialog.addEventListener('close', () => {
+  dock.hidden = !active || dialog.open
+})
+
+function outputPreview(next, task) {
+  if (task === 'polish') return `<p class="polished">${esc(generate(next))}</p>`
+  return (next.insight ? `<p class="insight-line">${esc(next.insight)}</p>` : '') +
+    '<dl class="ai-fields">' +
+    Object.entries(dimensions).map(([k, label]) => `<dt>${label}</dt><dd>${esc(next.fields[k].zh)}</dd>`)
+      .join('') +
+    '</dl>'
 }
 
-export function account(os) {
+export function assistant(d, os, task, accept, preference, settings) {
+  if (active) return reopen()
+  const titles = { analyze: source(d) ? '识图' : '拆解想法', vary: '创意衍生', polish: '润色提示词' }
+  const root = document.createElement('div')
+  root.className = 'ai-panel'
+  const get = (selector) => root.querySelector(selector)
+  const action = (id) => get('[data-act="' + id + '"]')
+  const job = { panel: root }
+  modal('BuckyOS AI', '')
+  $('#body').append(root)
+  function finish(next) {
+    if (accept(next) === false) return
+    active = null
+    close()
+    toast('已应用结果，可从历史记录恢复原稿')
+  }
+  function draw() {
+    const picture = task === 'analyze' && source(d)
+    const stage = stageFor(task, picture)
+    const route = stages[stage].logical
+    let choice = preference(stage)
+    const locks = d.locks.map((k) => dimensions[k]).join('、')
+    const description = task === 'analyze'
+      ? (picture ? '从参考图提取画风、构图、光色等细节。' : '把文字想法扩展成完整配方。')
+      : task === 'vary'
+      ? '衍生幅度 · ' + levels[d.level] + (locks ? '　保留' + locks : '　无锁定项') + '。' +
+        variationDirections[d.level] + '。'
+      : '根据当前配方润色' + formats[d.format] + '提示词。'
+    root.innerHTML = `
+      <div class="seg ai-steps" aria-label="创作阶段">${
+      Object.entries(titles).map(([key, label]) =>
+        `<button data-step="${key}" aria-pressed="${key === task}">${label}</button>`
+      ).join('')
+    }</div>
+      <div class="ai-source">
+        ${source(d) ? `<img src="${source(d)}" alt="">` : ''}
+        <div><strong>${esc(d.title)}</strong><p>${esc(description)}</p></div>
+      </div>
+      <button class="ai-plan" data-config>${icon('settings')}<span></span><b>设置</b>${icon('next')}</button>
+      <section class="ai-status">
+        <div class="line"><strong class="ai-state" role="status">BuckyOS AICC</strong><span class="elapsed"></span></div>
+        <div class="ai-model">${route}</div>
+        <p class="ai-meta">${
+      os.user
+        ? (picture ? '发送压缩参考图和任务说明' : '仅发送文字任务') + '，调用可能产生费用。'
+        : '需要登录 BuckyOS 才能使用系统模型。'
+    }</p>
+        <p class="ai-sample" hidden></p>
+        <details class="ai-trace" hidden><summary>调用记录</summary><ol></ol><code></code></details>
+      </section>
+      <p class="ai-error" role="alert" hidden></p>
+      <div class="ai-output" hidden></div>
+      <div class="ai-actions">${
+      os.user
+        ? button('run', '开始' + titles[task], 'primary', 'spark')
+        : os.login
+        ? button('login', '登录 BuckyOS', 'primary')
+        : ''
+    }</div>
+      <details class="handoff" ${!os.user && !os.login ? 'open' : ''}>
+        <summary>高级 · 交给外部模型</summary>
+        <p>${
+      picture ? '请把参考图与任务说明一起交给外部模型。' : '复制任务说明，在自己的模型中继续创作。'
+    }</p>
+        <textarea aria-label="任务说明" readonly rows="4" id="instruction"></textarea>
+        <div class="group">${button('brief', '复制任务说明', 'small', 'copy')}${
+      picture ? button('download', '保存参考图', 'small', 'out') : ''
+    }</div>
+        ${area('reply', '返回结果（JSON）', '', 4, 40000)}
+        ${footer(button('submit', '检查结果并应用', 'ink', 'check'))}
+      </details>`
+    const reply = get('#reply')
+    const config = get('[data-config]')
+    const showChoice = () => {
+      choice = preference(stage)
+      const summary = describe(choice)
+      config.querySelector('span').textContent = summary
+      config.title = summary
+      if (!active) {
+        get('.ai-model').textContent = choice.mode === 'model' ? '指定模型 · ' + choice.model : route
+      }
+      get('#instruction').value = withSkill(handoff(d, task), choice.skill)
+    }
+    showChoice()
+    config.onclick = () => settings(stage, showChoice)
+    const stageButtons = root.querySelectorAll('[data-step]')
+    for (const b of stageButtons) {
+      b.onclick = () => {
+        if (b.dataset.step === task) return
+        if (reply.value.trim() && !globalThis.confirm('切换阶段会清空未应用的结果，继续吗？')) return
+        active = null
+        task = b.dataset.step
+        $('#error').hidden = true
+        draw()
+      }
+    }
+    on('brief', async () => {
+      await copy(get('#instruction').value)
+      action('brief').textContent = '已复制'
+    })
+    if (picture) on('download', () => reference(d))
+    if (os.login) on('login', () => os.login())
+    on('submit', () => {
+      $('#error').hidden = true
+      finish(applyAnswer(d, reply.value, task))
+    })
+    if (!os.user) return
+    const controls = get('.ai-actions')
+    const status = get('.ai-status')
+    const state = get('.ai-state')
+    const elapsed = get('.elapsed')
+    const model = get('.ai-model')
+    const info = get('.ai-meta')
+    const trace = get('.ai-trace')
+    const preview = get('.ai-output')
+    const failure = get('.ai-error')
+    const sample = get('.ai-sample')
+    const advanced = get('.handoff')
+    let data = {}
+    const discard = () => {
+      active = null
+      close()
+    }
+    async function run(resume = false) {
+      if (!resume && reply.value.trim() && !globalThis.confirm('本次调用将替换未应用的结果，继续吗？')) return
+      active = job
+      config.disabled = true
+      const start = Date.now()
+      if (!resume) {
+        data = {}
+        trace.querySelector('ol').replaceChildren()
+        trace.querySelector('code').textContent = ''
+      }
+      $('#error').hidden = true
+      for (const el of [sample, preview, failure, advanced]) el.hidden = true
+      advanced.open = false
+      trace.hidden = false
+      status.classList.add('processing')
+      for (const b of stageButtons) b.disabled = true
+      controls.innerHTML = button('minimize', '收起，后台等待', '', 'down')
+      action('minimize').onclick = close
+      dock.classList.remove('ready')
+      const seconds = () => Math.floor((Date.now() - start) / 1000)
+      const tick = () => {
+        elapsed.textContent = seconds() + ' 秒'
+        dock.querySelector('span').textContent = titles[task] + ' · ' + state.textContent + ' · ' +
+          elapsed.textContent
+      }
+      const log = (text) => {
+        const li = document.createElement('li')
+        li.textContent = seconds() + 's · ' + text
+        trace.querySelector('ol').append(li)
+      }
+      function report(patch) {
+        if (patch.image) log('JPEG · ' + patch.image)
+        if (patch.selected) {
+          log(
+            (choice.mode === 'model' ? '指定模型 · ' : '预选模型 · ') + patch.selected +
+              (patch.provider ? ' · ' + patch.provider : ''),
+          )
+        }
+        if (patch.actual) log('实际模型 · ' + patch.actual)
+        if (patch.usage?.input_tokens != null && patch.usage?.output_tokens != null) {
+          log('输入 ' + patch.usage.input_tokens + ' tokens · 输出 ' + patch.usage.output_tokens + ' tokens')
+        }
+        if (patch.routeUnavailable) log('未能预览路由，等待 AICC 回报')
+        if (patch.phase && patch.phase !== data.phase) log(patch.phase)
+        if (patch.trackingUnavailable) log('无法读取实时任务状态，继续等待响应')
+        Object.assign(data, patch)
+        state.textContent = data.phase
+        model.textContent = data.actual
+          ? '实际模型 · ' + data.actual + (data.fallback ? '（已切换）' : '')
+          : data.selected
+          ? (choice.mode === 'model' ? '指定模型 · ' : '预选模型 · ') + data.selected
+          : route + ' · 由 AICC 选择模型'
+        if (patch.taskId) trace.querySelector('code').textContent = '任务 ID · ' + patch.taskId
+        const usage = data.usage
+        const tokens = usage?.total_tokens ?? ((usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0))
+        info.textContent = [route, data.image, tokens ? tokens + ' tokens' : ''].filter(Boolean).join(' · ')
+        if (!data.ended) {
+          info.textContent += data.trackingUnavailable
+            ? ' · 暂无实时任务状态，等待完整响应'
+            : ' · 可收起面板，保持页面打开'
+        } else if (!data.actual) info.textContent += ' · 未获得实际模型名称'
+        if (patch.snippet) {
+          sample.hidden = false
+          sample.textContent = '最新输出片段 · ' + patch.snippet
+        }
+        tick()
+      }
+      if (!resume) log(describe(choice) + (choice.group ? ' · v' + choice.group.version : ''))
+      report({ phase: resume ? '读取已有任务' : '准备调用', ended: false })
+      const timer = setInterval(tick, 1000)
+      let raw = ''
+      try {
+        raw = resume ? await os.resume(data.taskId, report) : await os.run(d, task, report, choice)
+        reply.value = raw
+        const next = applyAnswer(d, raw, task)
+        report({ phase: '结果已就绪', ended: true })
+        preview.innerHTML = outputPreview(next, task)
+        preview.hidden = false
+        dock.classList.add('ready')
+        controls.innerHTML = button('discard', '放弃结果') +
+          button('apply', task === 'polish' ? '应用润色' : '应用配方', 'primary', 'check')
+        action('apply').onclick = () => finish(next)
+      } catch (e) {
+        const canResume = !raw && data.taskId && !e.terminal
+        report({ phase: raw ? '输出需要调整' : canResume ? '等待中断' : '调用未完成', ended: true })
+        failure.hidden = false
+        failure.textContent = String(e.message || '请检查登录和 AI 配置').slice(0, 240)
+        if (raw) {
+          failure.textContent += '。可在下方修正返回结果后直接应用。'
+          advanced.open = true
+        }
+        controls.innerHTML = button('discard', '关闭') +
+          (canResume
+            ? button('resume', '继续查看', 'primary', 'roll')
+            : button('run', '重新调用', 'primary', 'roll'))
+        if (!canResume) config.disabled = false
+        if (canResume) action('resume').onclick = () => run(true)
+        else action('run').onclick = () => run()
+      } finally {
+        action('discard').onclick = discard
+        clearInterval(timer)
+        tick()
+        sample.hidden = true
+        status.classList.remove('processing')
+        advanced.hidden = false
+        for (const b of stageButtons) b.disabled = false
+      }
+    }
+    action('run').onclick = () => run()
+  }
+  draw()
+}
+
+export function account(os, problem, lastSync, pending) {
   modal(
     '创作与存储',
     `<p>${
       os.user
-        ? '已连接 BuckyOS · ' + esc(os.user) + '。保存系列时可选备份，其他设备在「我的系列」中取回版本。'
-        : '当前为本地创作。即使没有接入模型，也可以整理配方、导出创作包或交给外部模型。'
+        ? 'BuckyOS · ' + esc(os.user) +
+          '。系列、草稿、历史、收藏、参考图副本和 AI 设置会自动同步到 OOD。移除记录对所有设备生效。'
+        : '当前为本地创作。草稿、收藏、历史和系列只保存在此浏览器，清理浏览器数据前请先导出。'
     }</p>
-    <p>草稿、收藏和历史保存在此浏览器。最近 30 个普通版本自动保留，已收藏版本单独保存。清理浏览器数据前请导出创作包。</p>
-    <p>参考图保留最长边 1440 像素的副本。选择 AI 辅助后，只有在点击调用时才向 AICC 提交任务。</p>
+    ${
+      os.user
+        ? `<div class="record-info">${
+          problem
+            ? esc(problem) + '。请检查账号、网络和存储空间。'
+            : lastSync
+            ? '上次同步完成于 ' + esc(lastSync)
+            : '等待首次同步'
+        }
+      <p>${pending ?? 0} 条本机改动待同步</p>${
+          button('pull', problem ? '重试同步' : '立即同步', 'ink', 'roll')
+        } ${button('audit', '校验 OOD 数据', '', 'check')}
+      <p id="audit" role="status">校验会重新读取记录及参考图，不会写入数据。</p></div>`
+        : ''
+    }
+    <p>保留最近 30 个普通历史版本，收藏单独保存。参考图保留最长边 1440 像素的副本。调用 AI 时才向 AICC 提交任务。</p>
     ${os.error ? '<p>暂时无法连接 BuckyOS，刷新后重试。</p>' : ''}
     ${os.login ? button('login', '登录 BuckyOS', 'ink') : ''}
     ${button('import', '导入创作包', '', 'upload')}`,
   )
+  if (os.remote) {
+    on('audit', async () => {
+      const message = $('#audit')
+      let key = '', index = 0
+      message.textContent = '正在读取 OOD 索引…'
+      try {
+        const counts = await os.remote.audit((id, total) => {
+          key = id
+          message.textContent = `正在校验 ${++index} / ${total}`
+          return dialog.open && message.isConnected
+        })
+        if (counts) {
+          message.textContent =
+            `校验通过 · 系列版本 ${counts.series}，历史 ${counts.history}，草稿 ${counts.draft}，AI 设置 ${counts.ai}，移除标记 ${counts.deleted}。`
+        }
+      } catch (e) {
+        message.textContent = '校验未完成 · ' + (key || 'OOD 索引') + ' · ' + (e.code || e.message)
+      }
+    })
+  }
   if (os.login) on('login', () => os.login())
 }
 
-export function remove(r, accept) {
+export function migrate(user, enable) {
   modal(
-    '移除本机记录',
+    '同步这台设备的创作',
+    `<p>检测到旧版仅保存在本机的记录。启用后，现有系列、草稿、历史、收藏、参考图副本和 AI 设置会同步到 ${
+      esc(user)
+    } 的 OOD。</p>
+    <p>其他设备上的新版本会自动合并，遇到不同草稿时由你选择。以后移除记录也会同步。</p>
+    <p>如果暂不开启，可以通过右上角「启用同步」继续。</p>
+    ${footer(button('close', '暂时仅本机') + button('submit', '启用同步', 'primary', 'roll'))}`,
+  )
+  on('submit', enable)
+}
+
+export function conflict({ local, remote }, resolve) {
+  function preview(title, row) {
+    if (row.deleted) return `<div class="record-info"><strong>${title}</strong><p>已移除</p></div>`
+    if (row.kind === 'ai') {
+      const c = row.choice
+      return `<div class="record-info"><strong>${title} · ${stages[row.id.slice(3)].title}</strong>
+      <p>${esc(describe(c))} ${c.group ? ' · v' + c.group.version : ''}</p>
+      ${
+        c.skill
+          ? '<details><summary>查看 Skill 正文</summary>' + esc(c.skill.text) + '</details>'
+          : ''
+      }</div>`
+    }
+    const d = row.recipe
+    const excerpt = generate(d)
+    return `<div class="record-info"><strong>${title} · ${esc(row.name || d.title)}</strong>
+      <p>${row.kind === 'history' ? (row.star ? '已收藏 · ' : '未收藏 · ') : ''}${esc(formats[d.format])} · ${
+      esc(d.aspect)
+    } · ${d.lang === 'zh' ? '中文' : '英文'}</p>
+      ${
+      esc(excerpt.length > 54 ? excerpt.slice(0, 54) + '…' : excerpt)
+    }<details><summary>查看完整配方</summary>${esc(brief(d))}</details></div>`
+  }
+  const both = local.kind !== 'ai' && !local.deleted && !remote.deleted
+  modal(
+    local.kind === 'ai'
+      ? '两台设备都改了 AI 设置'
+      : local.kind === 'draft'
+      ? '两台设备都改了草稿'
+      : '记录有冲突',
+    `<p>本机和 OOD 有不同的改动。关闭窗口可以稍后处理，其他记录继续同步。</p>
+    ${preview('本机', local)}${preview('OOD', remote)}
+    ${
+      both
+        ? '<p>保留两份会采用 OOD 版本，并把本机版本另存为' +
+          (local.kind === 'series' ? '新的系列版本' : '收藏的历史记录') + '。</p>'
+        : ''
+    }
+    ${
+      footer(
+        button('local', local.deleted ? '确认移除' : '采用本机') +
+          button('remote', remote.deleted ? '接受移除' : '采用 OOD') +
+          (both ? button('both', '保留两份', 'primary') : ''),
+      )
+    }`,
+  )
+  for (const choice of both ? ['local', 'remote', 'both'] : ['local', 'remote']) {
+    on(choice, () => resolve(choice))
+  }
+}
+
+export function objectDetails(row) {
+  const id = row.rev.obj_id
+  modal(
+    '作品对象',
+    `<strong>${esc(row.name)}</strong>
+    <p>${esc(row.author.user)} · ${esc(row.author.zone)}<br>${new Date(row.date).toLocaleString('zh-CN')}</p>
+    <div class="record-info">作品 ID<code>${esc(id)}</code></div>
+    ${row.parent ? `<div class="record-info">源作品 ID<code>${esc(row.parent)}</code></div>` : ''}
+    <p>作品 ID 用于核对内容和追溯来源。此对象仅在个人桶中保存，尚未公开分享、签名或登记权属。</p>
+    ${footer(button('close', '关闭') + button('copyid', '复制作品 ID', 'primary', 'copy'))}`,
+  )
+  on('copyid', async () => {
+    await copy(id)
+    close()
+    toast('已复制作品 ID')
+  })
+}
+
+export function remove(r, user, accept) {
+  modal(
+    user ? '从所有设备移除' : '移除本机记录',
     '<p>移除「' + esc(r.name || r.recipe.title) + '」的这个版本？' +
-      (r.cloud ? 'BuckyOS 备份仍保留，可再次取回。' : '') + '</p>' + confirm('移除'),
+      (user ? '同步后，其他设备也会移除这个版本。已保存的作品对象和素材仍会保留。' : '') + '</p>' +
+      confirm('移除'),
   )
   on('submit', () => {
     close()

@@ -114,7 +114,10 @@ export async function checkPackage() {
     info.app.version !== version || info.app.owner !== 'did:bns:' + owner || !info.app.app_doc_object_id ||
     info.app.app_type !== 'web' || doc?.selector_type !== 'static' || doc.permissions?.length ||
     info.subpackages?.length !== 1 || info.subpackages[0].key !== 'web' ||
-    doc.service_config_tips?.buckets?.series?.data_policy !== 'app_data'
+    doc.service_config_tips?.buckets?.series?.data_policy !== 'app_data' ||
+    doc.service_config_tips.buckets.objects?.kind !== 'object' ||
+    doc.service_config_tips.buckets.assets?.kind !== 'data' ||
+    ['assets', 'objects'].some((name) => doc.service_config_tips.buckets[name].data_policy !== 'documents')
   ) throw Error('包校验失败，已停止安装')
   console.log(
     'Flux',
@@ -161,10 +164,16 @@ export async function probe() {
   const host = route + '.' + zone
   const origin = 'https://' + host + '/'
   for (
-    const [file, marker] of [['', 'Flux · 灵感画室'], ['app.js', 'showPicture'], [
-      'sdk/browser.mjs',
-      'createSDKModule',
-    ]]
+    const [file, marker] of [
+      ['', 'Flux · 灵感画室'],
+      ['app.js', 'showPicture'],
+      ['aicc.js', 'helperLlmChat'],
+      ['settings.js', 'openSettings'],
+      ['preferences.js', 'image.txt2img'],
+      ['objects.js', 'flux.work.v1'],
+      ['library.js', 'reconcile'],
+      ['sdk/browser.mjs', 'createSDKModule'],
+    ]
   ) {
     const { stdout } = await exec('/usr/bin/curl', [
       '-q',

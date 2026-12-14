@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",
@@ -30,6 +30,16 @@
   "service_config_tips": {
     "storage_quota_mib": 256,
     "buckets": {
+      "objects": {
+        "kind": "object",
+        "data_policy": "documents",
+        "versioning": false
+      },
+      "assets": {
+        "kind": "data",
+        "data_policy": "documents",
+        "versioning": false
+      },
       "series": {
         "kind": "data",
         "data_policy": "app_data"

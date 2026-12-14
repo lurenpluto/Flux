@@ -1,0 +1,159 @@
+import { validate } from './objects.js'
+
+const same = (a, b) => a?.version === b?.version && a?.obj_id === b?.obj_id
+
+export class Library {
+  rows = new Map()
+  conflicts = new Map()
+  migrated = false
+  error = null
+  constructor(db, os, saved = [], refresh = () => {}, blocked = () => false) {
+    this.db = db
+    this.os = os
+    this.refresh = refresh
+    this.blocked = blocked
+    for (const item of saved) {
+      const row = validate(item.id === 'draft' ? { ...item, kind: 'draft' } : item)
+      this.rows.set(row.id, row)
+    }
+    this.waiting = !!os.remote && saved.some((r) => r.deferred || (!r.stamp && !r.cloud))
+  }
+  get pending() {
+    return [...this.rows.values()].filter((r) => r.pending).length
+  }
+  get records() {
+    return [...this.rows.values()].filter((r) => (r.kind === 'history' || r.kind === 'series') && !r.deleted)
+      .sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
+  }
+  async store(row) {
+    if (this.error) throw this.error
+    const before = this.rows.get(row.id)
+    const after = { ...row, stamp: crypto.randomUUID() }
+    this.rows.set(row.id, after)
+    try {
+      await this.db.replace(before, after)
+      return after
+    } catch (e) {
+      this.error = e
+      throw e
+    }
+  }
+  async enable() {
+    for (const row of this.rows.values()) {
+      if (!row.stamp || row.deferred) {
+        await this.store({ ...row, pending: true, deferred: false, legacy: !!row.cloud })
+      }
+    }
+    this.waiting = false
+  }
+  edit(value) {
+    const before = this.rows.get(value.id)
+    const row = {
+      ...value,
+      rev: before?.rev,
+      attempt: before?.attempt,
+      pending: !!this.os.remote,
+      deferred: this.waiting,
+    }
+    return this.store(row)
+  }
+  async resolve(conflict, choice) {
+    const { local, remote } = conflict
+    const id = local.id
+    const check = () => {
+      if (this.conflicts.get(id) !== conflict || this.rows.get(id) !== local) {
+        throw Error('记录已更新，请重新查看冲突')
+      }
+    }
+    check()
+    if (choice === 'both') {
+      if (local.kind === 'ai') throw Error('请选择一份 AI 设置')
+      if (local.deleted || remote.deleted) throw Error('已移除的版本无法另存')
+      const copy = local.kind === 'series'
+        ? { ...local }
+        : { kind: 'history', star: true, parent: local.parent, recipe: local.recipe }
+      await this.edit({ ...copy, id: crypto.randomUUID(), date: Date.now() })
+      check()
+    }
+    await this.store(choice === 'local' ? { ...local, rev: remote.rev, attempt: null } : remote)
+    this.conflicts.delete(id)
+    this.refresh(choice === 'local' ? null : remote)
+  }
+  async sync() {
+    if (this.waiting || !this.os.remote) return
+    if (this.error) throw this.error
+    const api = this.os.remote
+    const heads = await api.heads()
+    let failure
+    if (!this.migrated) {
+      await this.enable()
+      failure = await this.os.pull(new Set([...heads.keys(), ...this.rows.keys()]), async (row) => {
+        if (this.rows.has(row.id)) return
+        await this.edit(row)
+        this.refresh()
+      })
+      this.migrated = !failure
+    }
+    const ids = new Set(['draft', ...this.rows.keys(), ...heads.keys()])
+    for (const id of ids) {
+      if (this.error) throw this.error
+      try {
+        await this.reconcile(id, heads.get(id))
+      } catch (e) {
+        if (e.code === 'precondition_failed') {
+          const current = (await api.heads()).get(id)
+          await this.reconcile(id, current)
+        } else {
+          failure ??= e
+          if (
+            e.name === 'TypeError' || e.name === 'TimeoutError' || e.code === 'permission_denied' || e.halt
+          ) break
+        }
+      }
+    }
+    if (failure) throw failure
+  }
+  async reconcile(id, head) {
+    const api = this.os.remote
+    let row = this.rows.get(id)
+    if (!row && !head) return
+    if (!head && row?.rev) throw Error('OOD 中缺少原记录，已暂停覆盖，请检查存储')
+    const unchanged = () => this.rows.get(id) === row && !this.blocked()
+    const previous = this.conflicts.get(id)
+    if (previous && previous.local === row && same(previous.remote.rev, head)) return
+    this.conflicts.delete(id)
+    if (!row?.pending || (row.legacy && head)) {
+      if (same(row?.rev, head)) return
+      if (this.blocked()) return
+      const next = await api.read(id, head)
+      if (!unchanged()) return
+      const saving = this.store(next)
+      this.refresh(next)
+      await saving
+      return
+    }
+    const payload = await api.prepare(row)
+    if (!unchanged()) return
+    if (head?.obj_id === payload.obj_id) {
+      await this.ack(row, head)
+      return
+    }
+    const recovered = head && head.obj_id === row.attempt
+    if (!same(row.rev, head) && !recovered) {
+      const remote = await api.read(id, head)
+      if (unchanged()) this.conflicts.set(id, { local: row, remote })
+      return
+    }
+    row = await this.store({ ...row, rev: head, attempt: payload.obj_id })
+    if (!unchanged()) return
+    const rev = await api.write(row, payload, head)
+    const latest = this.rows.get(id)
+    if (latest === row) await this.ack(row, rev)
+    else if (latest?.attempt === payload.obj_id) await this.store({ ...latest, rev, attempt: null })
+  }
+  async ack(row, rev) {
+    const author = row.kind === 'series' && !row.deleted ? this.os.remote.author : undefined
+    await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
+    this.refresh()
+  }
+}

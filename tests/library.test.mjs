@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createHash } from 'node:crypto'
+import { Library } from '../web/library.js'
+import { fromIdea } from '../web/recipe.js'
+
+const draft = (name) => ({ id: 'draft', kind: 'draft', snapshot: '', recipe: fromIdea(name) })
+function fixture() {
+  const server = new Map()
+  const db = { replace: async () => {} }
+  const remote = {
+    heads: () => new Map([...server].map(([id, row]) => [id, row.rev])),
+    read: (id) => structuredClone(server.get(id)),
+    prepare: (row) => ({
+      obj_id: 'jobj:' +
+        createHash('sha256').update(JSON.stringify([row.recipe, row.star, row.deleted])).digest('hex'),
+    }),
+    write: (row, payload, base) => {
+      const current = server.get(row.id)?.rev
+      if (current?.version !== base?.version) throw Object.assign(Error(), { code: 'precondition_failed' })
+      const rev = { obj_id: payload.obj_id, version: (base?.version ?? 0) + 1 }
+      server.set(row.id, { ...row, rev, pending: false, attempt: null })
+      return rev
+    },
+  }
+  const device = (rows = [], overrides = {}) =>
+    new Library(db, { remote: { ...remote, ...overrides }, pull: async () => {} }, structuredClone(rows))
+  return { device, remote, server }
+}
+
+test('旧版本机草稿未经启用不会自动上传，延期和覆盖草稿后仍然有效', async () => {
+  const { device, server } = fixture()
+  const first = device([draft('私人')])
+  assert(first.waiting)
+  await first.edit(draft('私人续稿'))
+  const second = device([...first.rows.values()])
+  await second.sync()
+  assert.equal(server.size, 0)
+  await second.enable()
+  await second.sync()
+  assert.equal(server.get('draft').recipe.idea, '私人续稿')
+})
+
+test('服务端已保存但响应丢失，重开不重复提交，后续修改也能补齐', async () => {
+  for (const changed of [true, false]) {
+    const { device, remote, server } = fixture()
+    const first = device([], {
+      write: (...args) => {
+        remote.write(...args)
+        throw Error('响应丢失')
+      },
+    })
+    await first.edit(draft('第一版'))
+    await assert.rejects(first.sync(), /响应丢失/)
+    assert.equal(first.pending, 1)
+    if (changed) await first.edit(draft('第二版'))
+    const retry = device([...first.rows.values()])
+    await retry.sync()
+    assert.equal(retry.pending, 0)
+    assert.equal(retry.conflicts.size, 0)
+    assert.equal(server.get('draft').rev.version, changed ? 2 : 1)
+    assert.equal(server.get('draft').recipe.idea, changed ? '第二版' : '第一版')
+  }
+})
+
+test('上传进行中继续改稿，旧请求的成功回执不能清空后续改动', async () => {
+  const { device, remote, server } = fixture()
+  const gate = Promise.withResolvers()
+  const first = device([], {
+    write: async (...args) => {
+      const rev = remote.write(...args)
+      gate.resolve()
+      await later.promise
+      return rev
+    },
+  })
+  const later = Promise.withResolvers()
+  await first.edit(draft('上传中'))
+  const running = first.sync()
+  await gate.promise
+  await first.edit(draft('新内容'))
+  later.resolve()
+  await running
+  assert.equal(first.pending, 1)
+  await first.sync()
+  assert.equal(server.get('draft').recipe.idea, '新内容')
+})
+
+test('拉取过程中编辑草稿时保持本机，重新同步时提示选择，旧选择不能覆盖第三次更新', async () => {
+  const { device, remote, server } = fixture()
+  const writer = device()
+  await writer.edit(draft('远端'))
+  await writer.sync()
+  const reader = device([], {
+    read: async (id) => {
+      await reader.edit(draft('本机'))
+      return remote.read(id)
+    },
+  })
+  await reader.sync()
+  assert.equal(reader.rows.get('draft').recipe.idea, '本机')
+  reader.os.remote.read = remote.read
+  await reader.sync()
+  const conflict = reader.conflicts.get('draft')
+  assert.equal(conflict.remote.recipe.idea, '远端')
+  await writer.edit(draft('第三次更新'))
+  await writer.sync()
+  await reader.resolve(conflict, 'local')
+  await reader.sync()
+  assert.equal(server.get('draft').recipe.idea, '第三次更新')
+  const latest = reader.conflicts.get('draft')
+  assert.equal(latest.remote.recipe.idea, '第三次更新')
+  await reader.resolve(latest, 'remote')
+  assert.equal(reader.pending, 0)
+})
+
+test('收藏与移除相撞需明确决定，断网重开仍能处理', async () => {
+  const { device, server } = fixture()
+  const a = device(), b = device()
+  const item = { id: crypto.randomUUID(), kind: 'history', date: 1, star: false, recipe: fromIdea('收藏') }
+  await a.edit(item)
+  await a.sync()
+  await b.sync()
+  await b.edit({ ...item, star: true })
+  await a.edit({ id: item.id, kind: item.kind, deleted: true })
+  await a.sync()
+  await b.sync()
+  const c = device([...b.rows.values()])
+  await c.sync()
+  const conflict = c.conflicts.get(item.id)
+  assert.equal(conflict.remote.deleted, true)
+  assert.equal(conflict.local.star, true)
+  await c.resolve(conflict, 'local')
+  await c.sync()
+  assert.equal(server.get(item.id).star, true)
+  assert.equal(c.pending, 0)
+})
+
+test('OOD 入口意外缺失时不清除本地也不重新创建', async () => {
+  const { device, server } = fixture()
+  const a = device()
+  await a.edit(draft('原稿'))
+  await a.sync()
+  server.clear()
+  await assert.rejects(a.sync(), /缺少原记录/)
+  assert.equal(a.rows.get('draft').recipe.idea, '原稿')
+  assert.equal(server.size, 0)
+})
