@@ -4,6 +4,7 @@ import { Library } from './library.js'
 import { initIcons } from './icons.js'
 import { clipboardImage, connect, database, pastedImage, upload } from './platform.js'
 import { $, showFields, showLibrary, showPicture, showPrompt } from './view.js'
+import { renderer } from './paint.js'
 import { openSettings } from './settings.js'
 import { initial } from './preferences.js'
 import * as ui from './dialogs.js'
@@ -13,6 +14,8 @@ let library, records = [], parent = null, busy = false, again = false, timer, pr
 const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
+let painter
+const editing = () => modalOpen() || $('#paint').open
 const modalOpen = () => popup.open || settingsDialog.open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
@@ -51,6 +54,7 @@ function status() {
 }
 function refresh(row) {
   records = library.records
+  painter?.refresh()
   if (row?.id === 'draft' && library.rows.get('draft')?.recipe === row.recipe) {
     d = row.recipe
     snapshot = row.snapshot
@@ -322,7 +326,14 @@ function modalTask(task) {
     settings,
   )
 }
+function showWork(r) {
+  ui.artwork(r, os, () => {
+    if ($('#paint').open) $('#paint').close()
+    update(r.recipe, true, true, '', r.rev?.obj_id ?? null)
+  })
+}
 const actions = {
+  paint: () => painter.open(d, parent, parent && records.find((r) => r.rev?.obj_id === parent)?.name),
   settings: () => settings(),
   studio: () => navigate('studio'),
   gallery: () => navigate('gallery'),
@@ -367,6 +378,7 @@ const actions = {
     })
   },
   export: () => ui.exportWork(d),
+  recover: () => ui.pickup(os, painter),
   import: () => $('#json').click(),
   all: () => {
     filter = false
@@ -396,6 +408,7 @@ async function handle(b) {
     ui.toast('已复制 ' + color)
   } else if (open) {
     const r = byId(open)
+    if (r.picture) return showWork(r)
     update(
       r.recipe,
       true,
@@ -436,6 +449,25 @@ async function boot() {
     db = null
     problem = e.message
     ui.toast('本机存档不可用，当前为临时会话，请导出创作包')
+  }
+  try {
+    painter = await renderer({
+      os,
+      db,
+      library,
+      preference,
+      settings,
+      showWork,
+      viewSeries: (name) => navigate('series', name),
+      refresh: () => {
+        refresh()
+        status()
+        schedule(0)
+      },
+    })
+  } catch (e) {
+    warn(e)
+    $('[data-act="paint"]').disabled = true
   }
   $('#loading').hidden = true
   navigate('studio')
@@ -485,7 +517,7 @@ async function boot() {
   }
   globalThis.addEventListener('paste', (e) => {
     if (
-      modalOpen() || tab !== 'studio' ||
+      editing() || tab !== 'studio' ||
       e.target.closest?.('textarea,input:not([type=checkbox]),[contenteditable]')
     ) return
     const file = pastedImage(e.clipboardData)
@@ -501,7 +533,7 @@ async function boot() {
   globalThis.addEventListener('dragover', (e) => {
     if (!e.dataTransfer.types.includes('Files')) return
     e.preventDefault()
-    if (!modalOpen() && tab === 'studio') $('#picture').classList.add('over')
+    if (!editing() && tab === 'studio') $('#picture').classList.add('over')
   })
   globalThis.addEventListener('dragleave', (e) => {
     if (!e.relatedTarget) $('#picture').classList.remove('over')
@@ -509,10 +541,10 @@ async function boot() {
   globalThis.addEventListener('drop', (e) => {
     e.preventDefault()
     $('#picture').classList.remove('over')
-    if (!modalOpen()) image(e.dataTransfer.files[0])
+    if (!editing()) image(e.dataTransfer.files[0])
   })
   globalThis.addEventListener('keydown', (e) => {
-    if (!modalOpen() && tab === 'studio' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+    if (!editing() && tab === 'studio' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault()
       if (e.shiftKey) actions.redo()
       else actions.undo()

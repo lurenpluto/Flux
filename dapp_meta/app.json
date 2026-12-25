@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.1.3",
+  "version": "0.2.1",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",
@@ -17,8 +17,8 @@
       "en": "Flux"
     },
     "summary": {
-      "zh-CN": "从一张图或一句话出发，创作可复用的中英文图片、动画与视频提示词。",
-      "en": "Build reusable visual recipes and prompts for images, loops and video."
+      "zh-CN": "从图片或想法出发，生成单张或系列作品，保存配方、提示词与原图。",
+      "en": "Create images and series from a visual recipe and keep the original artwork with its prompts."
     },
     "description": {},
     "icons": {},

@@ -158,7 +158,7 @@ export async function settingsUI(a, b) {
   assert.equal((await logs()).filter((r) => r.request.messages).length, 2)
   await act('discard')
   assert(await el('#popup').isHidden())
-  console.log('PASS 真实 SDK 目录、策略预检、Agent 手册、指定模型推理级别、系列生图预设与策略组变化阻断')
+  console.log('PASS 真实 SDK 目录、策略预检、Agent 手册、指定模型推理级别、文生图设置与策略组变化阻断')
   await b.p.reload()
   await b.status('已同步')
   await b.act('settings')

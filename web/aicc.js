@@ -1,4 +1,4 @@
-import { groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
+import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
 
 const phases = {
   Promised: '等待调度',
@@ -73,12 +73,12 @@ export function aicc(os, app, user, check) {
     await check()
     if (
       record.task_id !== id || record.schema_id !== 'aicc.compute/v1' ||
-      record.creator?.app_id !== app || record.creator?.user_id !== user
+      ![app, 'app:' + app + '@' + user].includes(record.creator?.app_id) || record.creator?.user_id !== user
     ) throw Error('任务与当前 Flux 账号不匹配')
     return record
   }
-  async function resume(id, report) {
-    const end = Date.now() + 180000
+  async function taskOutput(id, report, timeout) {
+    const end = Date.now() + timeout
     while (Date.now() < end) {
       const record = await readTask(id)
       report(taskUpdate(record))
@@ -88,15 +88,15 @@ export function aicc(os, app, user, check) {
             terminal: true,
           })
         }
-        const result = record.result?.result?.output ?? record.result?.output
-        return textResult(
-          { ...result?.value, usage: result?.usage, status: 'succeeded', task_id: id },
-          report,
-        )
+        return record.result?.result?.output ?? record.result?.output
       }
       await new Promise((resolve) => setTimeout(resolve, 1600))
     }
     throw Error('任务仍在运行，可继续查看，无需再次提交。')
+  }
+  async function resume(id, report) {
+    const result = await taskOutput(id, report, 180000)
+    return textResult({ ...result?.value, usage: result?.usage, status: 'succeeded', task_id: id }, report)
   }
   async function catalog(stage, mode) {
     await check()
@@ -131,7 +131,7 @@ export function aicc(os, app, user, check) {
     try {
       route = await timed(
         os.getAiccClient().routeResolve({
-          api_type: stage === 'render' ? 'image.txt2img' : 'llm',
+          api_type: apiType(stage),
           ...routing,
         }),
         required ? 10000 : 1500,
@@ -153,6 +153,44 @@ export function aicc(os, app, user, check) {
         !route.disabled_capabilities?.includes('streaming'),
     }
   }
+  async function findTask(key) {
+    await check()
+    const page = await timed(
+      os.getTaskManagerClient().listTasks({
+        creator_user_id: user,
+        creator_app_id: app,
+        idempotency_key: key,
+        schema_id: 'aicc.compute/v1',
+        limit: 1,
+      }),
+      12000,
+    )
+    await check()
+    return page.tasks?.[0]?.task_id
+  }
+  function track(key, report) {
+    let timer, finished = false, taskId
+    async function observe() {
+      if (finished) return
+      try {
+        taskId ??= await findTask(key)
+        if (taskId && !finished) {
+          const record = await readTask(taskId)
+          if (finished || record.idempotency_key !== key) return
+          report(taskUpdate(record))
+          if (record.phase === 'Terminal') return
+        }
+        if (!finished) timer = setTimeout(observe, 1800)
+      } catch {
+        if (!finished) report({ trackingUnavailable: true })
+      }
+    }
+    if (os.getTaskManagerClient) timer = setTimeout(observe, 1200)
+    return () => {
+      finished = true
+      clearTimeout(timer)
+    }
+  }
   async function invoke(content, report, stage, choice = initial()) {
     const { routing, selected, provider, stream: canStream } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
@@ -171,33 +209,7 @@ export function aicc(os, app, user, check) {
       selected,
       provider,
     })
-    let timer, finished = false, taskId
-    async function observe() {
-      if (finished) return
-      try {
-        if (!taskId) {
-          await check()
-          const page = await os.getTaskManagerClient().listTasks({
-            creator_user_id: user,
-            creator_app_id: app,
-            idempotency_key: key,
-            schema_id: 'aicc.compute/v1',
-            limit: 1,
-          })
-          taskId = page.tasks[0]?.task_id
-        }
-        if (taskId && !finished) {
-          const record = await readTask(taskId)
-          if (finished || record.idempotency_key !== key) return
-          report(taskUpdate(record))
-          if (record.phase === 'Terminal') return
-        }
-        if (!finished) timer = setTimeout(observe, 1800)
-      } catch {
-        if (!finished) report({ trackingUnavailable: true })
-      }
-    }
-    if (os.getTaskManagerClient) timer = setTimeout(observe, 1200)
+    const stopTracking = track(key, report)
     let response
     try {
       response = await timed(
@@ -205,8 +217,7 @@ export function aicc(os, app, user, check) {
         180000,
       )
     } finally {
-      finished = true
-      clearTimeout(timer)
+      stopTracking()
     }
     await check()
     if (response.status === 'running' && response.task_id) {
@@ -215,5 +226,115 @@ export function aicc(os, app, user, check) {
     }
     return textResult(response, report)
   }
-  return { invoke, resume, catalog, preview: (stage, choice) => prepare(stage, choice, undefined, true) }
+  function outputAddress(output, id) {
+    return output?.artifacts?.find((a) => a.resource?.obj_id === id)?.metadata?.bucket_ref ??
+      output?.extra?.materialized_artifacts?.find((a) => a.obj_id === id)?.bucket_ref
+  }
+  async function pictureAddress(taskId, id) {
+    const record = await readTask(taskId)
+    const output = record.result?.result?.output ?? record.result?.output
+    return outputAddress(output, id) ?? outputAddress(output?.value, id)
+  }
+  async function picture(item, choice, input, report, checkpoint) {
+    if (item.sent && item.output) {
+      await check()
+      return item.output
+    }
+    const stage = input.ref ? 'remix' : 'render'
+    let response, issue = '', info = {}
+    if (!item.sent) {
+      const { routing, selected } = await prepare(stage, choice, report, stage === 'remix')
+      const params = {
+        prompt: item.prompt,
+        ...(input.negative ? { negative_prompt: input.negative } : {}),
+        aspect_ratio: input.aspect,
+        execution_mode: 'immediate',
+        idempotency_key: item.key,
+      }
+      const client = os.getAiccClient()
+      const request = stage === 'remix'
+        ? { ...params, exact_model: selected, images: [input.ref] }
+        : { ...params, ...routing, n: 1 }
+      await check()
+      await checkpoint({ sent: true, selected: selected || null })
+      report({ phase: '正在生成图片', selected })
+      await check()
+      const stopTracking = track(item.key, report)
+      try {
+        response = await timed(
+          stage === 'remix'
+            ? client.imageToImage(request)
+            : choice.mode === 'model'
+            ? client.imagesGenerate(request)
+            : client.helperTextToImage(request),
+          600000,
+        )
+      } catch (e) {
+        if (e?.halt) throw e
+        const code = e.code === 'http_error' ? e.data?.status : e.code
+        issue = /^[a-z0-9_.-]{1,70}$/i.test(String(code || ''))
+          ? 'AICC 请求异常（' + code + '）。'
+          : '未收到 AICC 回执。'
+        report({ phase: '正在核对任务中心' })
+      } finally {
+        stopTracking()
+      }
+      await check()
+      if (response) {
+        const receipt = detail(response)
+        info = { taskId: receipt.taskId || null, actual: receipt.actual || null }
+        if (response.status !== 'succeeded') await checkpoint(info)
+        if (response.status === 'failed') {
+          throw Object.assign(Error('生成失败（' + (response.error?.code || 'AICC') + '）'), {
+            terminal: true,
+          })
+        }
+      }
+    }
+    if (!response || response.status === 'running') {
+      if (!item.taskId) {
+        const id = await findTask(item.key)
+        if (!id || (await readTask(id)).idempotency_key !== item.key) {
+          throw Error(issue + '尚未确认任务状态，请稍后取回，或先检查任务中心。')
+        }
+        await checkpoint({ taskId: id })
+      }
+      const output = await taskOutput(item.taskId, report, 600000).catch((e) => {
+        if (/task_not_found/.test(e.message)) {
+          throw Error('任务中心无法读取此任务。若已有图片回执，可导入回执找回原图。')
+        }
+        throw e
+      })
+      if (!output) throw Error('任务结果暂时不可用，请稍后取回。')
+      response = { ...output.value, artifacts: output.artifacts, status: 'succeeded' }
+      if (response.route_trace?.final_model) info.actual = response.route_trace.final_model
+    }
+    if (response.status !== 'succeeded') throw Error('AICC 未返回有效的图片状态')
+    const artifacts = response.artifacts || []
+    const resource = response.images?.[0] ?? response.image ??
+      artifacts.find((a) => a.mime?.startsWith('image/'))?.resource ?? artifacts[0]?.resource
+    if (!resource) {
+      await checkpoint(info)
+      throw Object.assign(Error('模型未返回图片，请检查任务详情。'), { terminal: true })
+    }
+    await check()
+    const result = { resource }
+    if (resource.kind === 'named_object') {
+      const ref = outputAddress(response, resource.obj_id)
+      if (ref) result.ref = ref
+      info.output = { resource: { kind: 'named_object', obj_id: resource.obj_id }, ref: result.ref }
+    } else if (resource.kind === 'url' && resource.url?.startsWith('obj://bucket/')) {
+      info.output = { resource: { kind: 'url', url: resource.url } }
+    }
+    await checkpoint(info)
+    return result
+  }
+  return {
+    invoke,
+    resume,
+    picture,
+    pictureAddress,
+    catalog,
+    preview: (stage, choice) => prepare(stage, choice, undefined, true),
+  }
 }

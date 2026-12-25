@@ -41,7 +41,8 @@ try {
     )
     await p.screenshot({
       path: output + '/' + name + '.png',
-      fullPage: name !== 'handoff',
+      fullPage: !['handoff', 'mobile-paint'].includes(name),
+      animations: 'disabled',
       style: '#toast{display:none!important}',
     })
   }
@@ -247,6 +248,21 @@ try {
     await p.setViewportSize({ width, height: 850 })
     await fit()
     if (width === 390) await snap('mobile')
+    await act('paint')
+    await click('[data-count="4"]')
+    assert.equal(await el('#paint-start').isDisabled(), true)
+    await fit()
+    if (width === 390) await snap('mobile-paint')
+    await click('#paint .paint-preview summary')
+    await fit()
+    if (width === 390) {
+      await click('[data-copy-prompts]')
+      assert.equal(await clip(), await el('.paint-preview div').textContent())
+      assert.match(await clip(), /4 \/ 4/)
+    }
+    await el('#story-mode').selectOption('same')
+    assert.equal(await el('.frame-notes textarea').count(), 0)
+    await click('#paint [data-hide]')
     await act('settings')
     if (width > 720) await click('[data-phase=polish]')
     else await el('#phase').selectOption('polish')
@@ -272,6 +288,19 @@ try {
   await act('remove')
   await act('submit')
   await el('.blank').waitFor()
+  const taskGuard = await p.evaluate(async () => {
+    const { database } = await import('./platform.js')
+    const a = await database('guard'), b = await database('guard')
+    await Promise.all([a.pendingRender(), b.pendingRender()])
+    await a.keepRender({ id: 'progress' })
+    try {
+      await b.keepRender(null)
+    } catch (e) {
+      return [e.message, (await b.pendingRender()).id]
+    }
+  })
+  assert.match(taskGuard[0], /另一标签页/)
+  assert.equal(taskGuard[1], 'progress')
   const stale = await p.evaluate(async () => {
     const { database } = await import('./platform.js')
     const a = await database('stale'), b = await database('stale')

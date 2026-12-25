@@ -169,8 +169,11 @@ export async function probe() {
       ['app.js', 'showPicture'],
       ['aicc.js', 'helperLlmChat'],
       ['settings.js', 'openSettings'],
+      ['paint.js', 'paint-start'],
+      ['batch.js', 'prepareFrame'],
+      ['media.js', 'flux.receipts.v1'],
       ['preferences.js', 'image.txt2img'],
-      ['objects.js', 'flux.work.v1'],
+      ['objects.js', 'flux.picture.v1'],
       ['library.js', 'reconcile'],
       ['sdk/browser.mjs', 'createSDKModule'],
     ]

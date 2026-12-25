@@ -9,12 +9,19 @@ export const stages = {
     hint: '把配方整理成适合当前媒介的提示词。',
   },
   render: {
-    title: '系列生图',
+    title: '文字生图',
     icon: 'gallery',
     logical: 'image.txt2img',
-    hint: '可提前配置文生图。当前版本不会生成图片。',
+    hint: '用提示词生成单张或系列图片。',
+  },
+  remix: {
+    title: '参考图生图',
+    icon: 'style',
+    logical: 'image.img2img',
+    hint: '勾选「配合参考图」时，依据图片与提示词创作。',
   },
 }
+export const apiType = (stage) => stages[stage].logical.startsWith('image.') ? stages[stage].logical : 'llm'
 export const stageFor = (task, picture) => task === 'analyze' ? (picture ? 'vision' : 'idea') : task
 export const initial = () => ({ mode: 'system', policy: {} })
 export const isPreference = (id) =>
@@ -72,7 +79,7 @@ export function modelsFor(data, stage) {
     const id = row?.exact_model
     if (
       !exact(id) || !Array.isArray(row.api_types) ||
-      !row.api_types.includes(stage === 'render' ? 'image.txt2img' : 'llm') ||
+      !row.api_types.includes(apiType(stage)) ||
       row.accessible === false || row.usable === false || row.credit_price?.state === 'unpriced' ||
       (stage === 'vision' && row.capabilities?.vision !== true)
     ) continue
@@ -111,12 +118,12 @@ export const sameGroup = (a, b) => !!a && !!b && a.id === b.id && a.version === 
 export function routeOptions(stage, choice) {
   const { mode, group, policy, model } = validateChoice(choice)
   if (mode === 'model') {
-    return stage === 'render' ? { exact_model: model } : { exact_model: model, web_search: false }
+    return apiType(stage) !== 'llm' ? { exact_model: model } : { exact_model: model, web_search: false }
   }
   return {
     logical_model: stages[stage].logical,
     requirements: stage === 'vision' ? { vision: true } : {},
-    ...(stage === 'render' ? {} : { disable: { web_search: true } }),
+    ...(apiType(stage) !== 'llm' ? {} : { disable: { web_search: true } }),
     ...(mode === 'group' ? { route_group: group.id } : {}),
     ...(Object.keys(policy).length ? { policy } : {}),
   }

@@ -2,6 +2,7 @@ import { dimensions, formats, levels, variationDirections } from './catalog.js'
 import { applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, scope, source } from './recipe.js'
 import { describe, stageFor, stages, withSkill } from './preferences.js'
 import { icon } from './icons.js'
+import { extensions, receipts } from './media.js'
 import { $, button, esc } from './view.js'
 
 const dialog = $('#popup')
@@ -50,7 +51,7 @@ function on(id, action) {
   }
 }
 
-export async function copy(text) {
+export async function copy(text, container = dialog.open ? dialog : document.body) {
   try {
     await navigator.clipboard.writeText(text)
   } catch {
@@ -58,7 +59,7 @@ export async function copy(text) {
     el.value = text
     el.style.position = 'fixed'
     el.style.opacity = 0
-    ;(dialog.open ? dialog : document.body).append(el)
+    container.append(el)
     el.select()
     const ok = document.execCommand('copy')
     el.remove()
@@ -603,6 +604,165 @@ export function conflict({ local, remote }, resolve) {
   }
 }
 
+export function pickup(os, painter) {
+  modal(
+    '找回图片',
+    `<p>选择本机的 Flux 图片回执文件，从 AICC 临时目录读取原图。不会调用模型。</p>
+    <button class="btn primary" id="select-receipt">${icon('upload')}选择回执文件</button>
+    <input type="file" id="receipt" accept=".json,application/json" hidden>
+    <div class="paint-grid" id="recovered"></div>
+    ${footer(button('close', '关闭'))}`,
+  )
+  const file = $('#receipt'), select = $('#select-receipt'), grid = $('#recovered')
+  const urls = []
+  const dispose = () => {
+    for (const url of urls.splice(0)) URL.revokeObjectURL(url)
+  }
+  dialog.addEventListener('close', dispose, { once: true })
+  select.onclick = () => file.click()
+  file.onchange = async () => {
+    const input = file.files[0]
+    if (!input) return
+    file.value = ''
+    select.disabled = true
+    $('#error').hidden = true
+    dispose()
+    grid.replaceChildren()
+    try {
+      if (input.size > 16384) throw Error('图片回执文件过大')
+      const entries = receipts(JSON.parse(await input.text()))
+      grid.dataset.total = entries.length
+      for (const { taskId, objectId } of entries) {
+        if (!dialog.open || !grid.isConnected) return
+        const cell = document.createElement('article')
+        cell.className = 'paint-cell'
+        cell.innerHTML = `<div class="view-art">正在取回…</div><code>${
+          esc(taskId)
+        }</code><p></p><div class="group"></div>`
+        grid.append(cell)
+        const view = cell.querySelector('.view-art'), group = cell.querySelector('.group')
+        const status = cell.querySelector('p')
+        try {
+          const blob = await os.pickup(objectId)
+          if (!dialog.open || !grid.isConnected) return
+          const url = URL.createObjectURL(blob)
+          urls.push(url)
+          const image = new Image()
+          image.src = url
+          image.alt = 'AICC 返回原图'
+          await image.decode()
+          view.replaceChildren(image)
+          const match = painter?.match(taskId, objectId)
+          status.textContent = match
+            ? '与「' + match + '」的未完成任务匹配'
+            : '未匹配本机待取回任务，可单独下载原图。'
+          group.innerHTML = `<button class="btn small" data-download>下载原图</button>${
+            match ? '<button class="btn small primary" data-save>保存到系列</button>' : ''
+          }`
+          group.querySelector('[data-download]').onclick = () =>
+            download(url, 'Flux-' + taskId + '.' + extensions[blob.type])
+          if (match) {
+            group.querySelector('[data-save]').onclick = () => {
+              if (!painter.match(taskId, objectId)) return toast('生图任务已变化，请重新检查')
+              close()
+              painter.pickup(taskId, objectId)
+            }
+          }
+        } catch (e) {
+          view.textContent = '未取回'
+          status.textContent = e.message
+        }
+      }
+    } catch (e) {
+      if (dialog.open && grid.isConnected) {
+        toast(e instanceof SyntaxError ? '请选择 Flux 图片回执 JSON 文件' : e.message)
+      }
+    } finally {
+      select.disabled = false
+    }
+  }
+}
+
+export function artwork(row, os, apply) {
+  const p = row.picture
+  const name = row.name + (p.total > 1 ? ' · ' + p.index + ' / ' + p.total : '')
+  modal(
+    name,
+    `
+    <div class="art-layout">
+      <div class="art-view"><img src="${row.cover}" alt="${esc(name)}"></div>
+      <section class="art-info">
+        <h3>${esc(row.recipe.title)}</h3>
+        <p>${p.width} × ${p.height} · ${esc(extensions[p.mime].toUpperCase())} · ${
+      row.recipe.ref ? '参考图生图' : '文字生图'
+    }</p>
+        <p id="art-state" role="status">正在读取原图…</p>
+        <dl class="ai-fields">
+          <dt>模型</dt><dd>${esc(p.actual || (p.selected ? '预选 · ' + p.selected : '未收到实际模型名'))}</dd>
+          ${p.skill ? `<dt>Skill</dt><dd>${esc(p.skill)}</dd>` : ''}
+          <dt>创建</dt><dd>${new Date(row.date).toLocaleString('zh-CN')}</dd>
+        </dl>
+        <div class="line"><strong>生成提示词</strong>${button('copy-used', '复制', 'small', 'copy')}</div>
+        <p class="art-prompt">${esc(p.prompt)}</p>
+        ${p.negative ? `<details><summary>负面提示词</summary><p>${esc(p.negative)}</p></details>` : ''}
+        <details><summary>创作配方</summary><dl class="ai-fields">
+          ${
+      Object.entries(dimensions).map(([key, label]) =>
+        `<dt>${label}</dt><dd>${esc(row.recipe.fields[key].zh)}</dd>`
+      ).join('')
+    }
+        </dl></details>
+        <details><summary>来源与对象 ID</summary>
+          <div class="record-info">任务 ID<code>${esc(p.taskId || '未回报')}</code>
+          作品 ID<code>${esc(row.rev?.obj_id || '待同步')}</code>
+          原图 ID<code>${esc(row.file?.obj_id || '待同步')}</code>
+          ${row.parent ? '源作品 ID<code>' + esc(row.parent) + '</code>' : ''}</div>
+        </details>
+      </section>
+    </div>
+    ${
+      footer(
+        button('original', '下载原图', '', 'out') + button('reuse', '用配方继续创作', 'primary', 'studio'),
+      )
+    }`,
+  )
+  dialog.className = 'art-dialog'
+  const img = $('.art-view img'), state = $('#art-state'), save = $('[data-act="original"]')
+  let url
+  const release = () => {
+    if (url) URL.revokeObjectURL(url)
+  }
+  dialog.addEventListener('close', release, { once: true })
+  async function load() {
+    save.disabled = true
+    state.textContent = '正在读取原图…'
+    try {
+      const blob = row.original ?? await os.remote.original(row.file)
+      if (!dialog.open || !img.isConnected) return
+      url = URL.createObjectURL(blob)
+      img.src = url
+      state.textContent = row.original ? '本机原图 · 等待同步' : 'OOD 原图 · 校验通过'
+      save.onclick = () => download(url, row.name + '-' + p.index + '.' + extensions[p.mime])
+      save.innerHTML = icon('out') + '下载原图'
+    } catch {
+      state.textContent = '暂时无法读取或校验原图，当前显示缩略图。'
+      save.textContent = '重新读取'
+      save.onclick = load
+    } finally {
+      save.disabled = false
+    }
+  }
+  load()
+  on('copy-used', async () => {
+    await copy(p.prompt)
+    $('[data-act="copy-used"]').textContent = '已复制'
+  })
+  on('reuse', () => {
+    close()
+    apply()
+  })
+}
+
 export function objectDetails(row) {
   const id = row.rev.obj_id
   modal(
@@ -610,6 +770,7 @@ export function objectDetails(row) {
     `<strong>${esc(row.name)}</strong>
     <p>${esc(row.author.user)} · ${esc(row.author.zone)}<br>${new Date(row.date).toLocaleString('zh-CN')}</p>
     <div class="record-info">作品 ID<code>${esc(id)}</code></div>
+     ${row.file ? '<div class="record-info">原图 ID<code>' + esc(row.file.obj_id) + '</code></div>' : ''}
     ${row.parent ? `<div class="record-info">源作品 ID<code>${esc(row.parent)}</code></div>` : ''}
     <p>作品 ID 用于核对内容和追溯来源。此对象仅在个人桶中保存，尚未公开分享、签名或登记权属。</p>
     ${footer(button('close', '关闭') + button('copyid', '复制作品 ID', 'primary', 'copy'))}`,

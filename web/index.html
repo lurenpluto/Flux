@@ -70,7 +70,8 @@
         <div class="group output-actions">
           <button class="icon" data-act="star" title="收藏" aria-label="收藏"><i data-i="star"></i></button>
           <button class="btn" data-act="export"><i data-i="out"></i>导出</button>
-          <button class="btn" data-act="copy"><i data-i="copy"></i>复制提示词</button>
+          <button class="btn" data-act="copy"><i data-i="copy"></i>复制<span>提示词</span></button>
+          <button class="btn primary" data-act="paint"><i data-i="spark"></i>生成图片</button>
         </div>
       </div>
       <div class="line language">
@@ -92,6 +93,13 @@
   <div id="library" hidden></div>
   <p id="loading" role="status">正在打开画室…</p>
 </main>
+<dialog id="paint" aria-labelledby="paint-title">
+  <div class="line modal-head"><h2 id="paint-title">生成图片</h2><button type="button" class="icon" data-hide aria-label="收起生图面板"><i data-i="x"></i></button></div>
+  <div class="paint-body"></div>
+  <p class="paint-error" role="alert" hidden></p>
+  <footer></footer>
+</dialog>
+<button hidden id="paintDock"><i data-i="image"></i><span></span><i data-i="next"></i></button>
 <dialog id="popup" aria-labelledby="popupTitle">
   <div class="line modal-head"><h2 id="popupTitle"></h2><button type="button" class="icon" data-act="close" aria-label="关闭"><i data-i="x"></i></button></div>
   <div id="body"></div>

@@ -4,13 +4,14 @@ import { createRequire } from 'node:module'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { serve } from '../scripts/serve.mjs'
+import { paintUI } from './paint-ui.mjs'
 import { settingsUI } from './settings-ui.mjs'
 import { start } from '../web/recipe.js'
 
 const { chromium } = createRequire(import.meta.url)(
   resolve(process.env.FLUX_PLAYWRIGHT || '../buckyos/src/frame/desktop/node_modules/@playwright/test'),
 )
-export async function syncUI(endpoint, token, scope) {
+export async function syncUI(endpoint, token, scope, output, appSession) {
   const files = serve()
   await once(files, 'listening')
   const local = 'http://127.0.0.1:' + files.address().port
@@ -25,6 +26,8 @@ export async function syncUI(endpoint, token, scope) {
     import { bucket, buckyos as sdk, AiccClient, TaskManagerClient } from './real.mjs'
     export { bucket, ndn } from './real.mjs'
     const key=${JSON.stringify(token)}
+    const clientFor=t=>new bucket.BucketClient(new sdk.kRPCClient(location.origin+'/kapi/nfs-server',t),{dataPlaneBase:'',sessionTokenProvider:()=>t})
+    const appReader=clientFor(${JSON.stringify(appSession)})
     export const buckyos = {
       initBuckyOS:()=>{},
       getZoneHostName:()=> 'flux.test',
@@ -33,7 +36,14 @@ export async function syncUI(endpoint, token, scope) {
       getServiceRpcClient:app=>({call:(method,params)=>globalThis.agentRpc(app,method,params)}),
       getAiccClient:()=>new AiccClient({call:(method,request)=>globalThis.modelRpc(method,request)}),
       getTaskManagerClient:()=>new TaskManagerClient({call:(method,request)=>globalThis.modelRpc(method,request)}),
-      getBucketClient:()=>new bucket.BucketClient(new sdk.kRPCClient(location.origin+'/kapi/nfs-server',key),{dataPlaneBase:'',sessionTokenProvider:()=>key})
+      getBucketClient:()=>{
+        const client=clientFor(key)
+        for (const method of ['get','fetchObject']){
+          const invoke=client[method].bind(client)
+          client[method]=(id,...args)=>id.startsWith('user/aicc/')?appReader[method](id,...args):invoke(id,...args)
+        }
+        return client
+      }
     }`
   async function device(width) {
     const p = await browser.newPage({
@@ -279,6 +289,7 @@ export async function syncUI(endpoint, token, scope) {
     assert.deepEqual(errors, [])
     console.log('PASS AICC SDK 路由与任务回报、最小化、预览、应用、失败重试与异常结果回填')
     await settingsUI(a, b)
+    await paintUI(a, b, output, scope)
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

@@ -1,3 +1,4 @@
+import { readOutput } from './media.js'
 import { aicc, timed } from './aicc.js'
 import { initial, parseSkill, stageFor, withSkill } from './preferences.js'
 import { aspects, pair } from './catalog.js'
@@ -30,6 +31,54 @@ export function services(os, bucket, user, ndn) {
     resume: ai.resume,
     catalog: ai.catalog,
     preview: ai.preview,
+    pickup: (objectId) =>
+      readOutput(os, bucket, APP, user, check, { resource: { kind: 'named_object', obj_id: objectId } }),
+    async paint(batch, item, report, save) {
+      const d = batch.recipe
+      let ref
+      if (d.ref && !item.sent) {
+        report({ phase: '准备参考图' })
+        const image = await imageData(source(d), 1440)
+        ref = { kind: 'base64', mime: 'image/jpeg', data_base64: image.data }
+      }
+      const result = await ai.picture(
+        item,
+        item.choice ?? batch.choice,
+        { ref, aspect: d.aspect, negative: batch.negative },
+        report,
+        async (patch) => {
+          Object.assign(item, patch)
+          await save()
+        },
+      )
+      report({ phase: '读取生成原图' })
+      const load = () => readOutput(os, bucket, APP, user, check, result)
+      const blob = await load().catch(async (e) => {
+        if (
+          e.code !== 'missing_output' || result.ref || !item.taskId || result.resource.kind !== 'named_object'
+        ) throw e
+        const ref = await ai.pictureAddress(item.taskId, result.resource.obj_id).catch((err) => {
+          if (err.halt) throw err
+          throw e
+        })
+        if (!ref) throw e
+        result.ref = ref
+        item.output = result
+        await save()
+        return load()
+      })
+      await check()
+      const bitmap = await createImageBitmap(blob).catch(() => {
+        throw Error('无法解码模型生成的图片')
+      })
+      try {
+        const cover = raster(bitmap, 512).toDataURL('image/jpeg', .86)
+        await check()
+        return { original: blob, cover, width: bitmap.width, height: bitmap.height }
+      } finally {
+        bitmap.close()
+      }
+    },
     async agents() {
       await check()
       const data = await timed(os.getServiceRpcClient('control-panel').call('agent.list', {}), 8000)
@@ -113,18 +162,55 @@ export function services(os, bucket, user, ndn) {
 
 export async function database(scope = 'local') {
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open('flux:' + scope, 2)
+    const req = indexedDB.open('flux:' + scope, 3)
     req.onupgradeneeded = (e) => {
       if (!e.oldVersion) req.result.createObjectStore('library', { keyPath: 'id' })
-      const guard = req.result.createObjectStore('revisions', { keyPath: 'stamp' })
-      guard.createIndex('uniqueRow', 'id', { unique: true })
+      if (e.oldVersion < 2) {
+        const guard = req.result.createObjectStore('revisions', { keyPath: 'stamp' })
+        guard.createIndex('uniqueRow', 'id', { unique: true })
+      }
+      req.result.createObjectStore('render')
     }
     req.onblocked = () => reject(Error('请关闭旧版 Flux 页面后刷新'))
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
   db.onversionchange = () => db.close()
+  let revision
   return {
+    pendingRender: () =>
+      new Promise((resolve, reject) => {
+        const req = db.transaction('render').objectStore('render').get('current')
+        req.onsuccess = () => {
+          revision = req.result?.revision
+          resolve(req.result?.batch)
+        }
+        req.onerror = () => reject(req.error)
+      }),
+    keepRender: (batch) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction('render', 'readwrite')
+        const store = tx.objectStore('render')
+        const before = revision
+        const next = batch ? crypto.randomUUID() : undefined
+        const request = store.get('current')
+        request.onsuccess = () => {
+          if (request.result?.revision !== before) {
+            tx.abort()
+            return
+          }
+          if (batch) store.put({ batch, revision: next }, 'current')
+          else store.delete('current')
+        }
+        tx.oncomplete = () => {
+          revision = next
+          resolve()
+        }
+        tx.onabort = () =>
+          reject(
+            Error(tx.error ? '无法保存生图进度，请检查存储空间' : '另一标签页已更新生图任务，请刷新页面'),
+          )
+      }),
     all: () =>
       new Promise((resolve, reject) => {
         const req = db.transaction('library').objectStore('library').getAll()

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "output_dir": "../dapp_dist",
-  "pikg_file": "flux-0.1.3.pikg",
+  "pikg_file": "flux-0.2.1.pikg",
   "sub_pkgs": {
     "web": {
       "required": true,

@@ -125,6 +125,7 @@ export function showPrompt(d, negative, favorite) {
   for (const el of document.querySelectorAll('[data-lang]')) {
     pressed(el, el.dataset.lang === (negative ? 'negative' : d.lang))
   }
+  $('[data-act="paint"]').hidden = d.format !== 'image' || negative
   const checkbox = $('#ref')
   checkbox.checked = d.ref
   checkbox.parentElement.hidden = !source(d) || negative
@@ -146,9 +147,9 @@ export function showPrompt(d, negative, favorite) {
   $('[data-act="star"]').title = favorite ? '取消收藏' : '收藏当前版本'
 }
 
-function tile(d, action, heading, caption, foot = '') {
-  const src = source(d)
-  return `<article class="tile paper">
+function tile(d, action, heading, caption, foot = '', cover = '') {
+  const src = cover || source(d)
+  return `<article class="tile paper${cover ? ' picture-tile' : ''}">
     <button ${action}>${
     src ? `<img loading="lazy" src="${src}" alt="">` : `<div class="letter">${icon('type')}</div>`
   }
@@ -156,13 +157,23 @@ function tile(d, action, heading, caption, foot = '') {
     </button>${foot}
   </article>`
 }
+function grouped(rows, key) {
+  const groups = new Map()
+  for (const row of rows) {
+    const value = key(row)
+    if (!groups.has(value)) groups.set(value, [])
+    groups.get(value).push(row)
+  }
+  return [...groups.values()]
+}
 export function showLibrary(tab, records, series, filter, user) {
   const gallery = tab === 'gallery'
   const saved = tab === 'series'
   const actions = gallery
     ? button('today', '今日惊喜', 'primary', 'spark')
     : saved
-    ? (user ? button('pull', '立即同步', '', 'roll') : '') + button('import', '导入配方', '', 'upload')
+    ? (user ? button('pull', '立即同步', '', 'roll') + button('recover', '找回图片', '', 'out') : '') +
+      button('import', '导入配方', '', 'upload')
     : `<div class="seg">
       <button data-act="all" aria-pressed="${!filter}">全部</button>
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>
@@ -185,26 +196,31 @@ export function showLibrary(tab, records, series, filter, user) {
         : r.kind === 'history' && (!filter || r.star)
     )
     if (saved && !series) {
-      const groups = new Map()
-      for (const row of rows) {
-        if (!groups.has(row.name)) groups.set(row.name, [])
-        groups.get(row.name).push(row)
-      }
-      items = [...groups.values()].map((list) =>
+      items = grouped(rows, (r) => r.name).map((list) =>
         tile(
           list[0].recipe,
           `data-series="${esc(list[0].name)}"`,
           list[0].name,
-          list.length + ' 个版本 · ' + time(list[0].date),
+          (list.some((r) => r.picture) ? list.filter((r) => r.picture).length + ' 张图片 · ' : '') +
+            list.length + ' 个版本 · ' + time(list[0].date),
+          '',
+          list.find((r) => r.cover)?.cover,
         )
       ).join('')
     } else {
-      items = rows.map((r) =>
+      const ordered = saved
+        ? grouped(rows, (r) => r.picture?.batch ?? r.id).flatMap((group) =>
+          group.sort((a, b) => (a.picture?.index ?? 0) - (b.picture?.index ?? 0))
+        )
+        : rows
+      items = ordered.map((r) =>
         tile(
           r.recipe,
           `data-open="${r.id}"`,
-          label(r.recipe),
-          formats[r.recipe.format] + ' · ' + r.recipe.aspect + ' · ' + time(r.date),
+          (r.picture?.total > 1 ? r.picture.index + ' / ' + r.picture.total + ' · ' : '') + label(r.recipe),
+          (r.picture
+            ? r.picture.width + ' × ' + r.picture.height
+            : formats[r.recipe.format] + '配方 · ' + r.recipe.aspect) + ' · ' + time(r.date),
           `<div class="line"><span class="sub">${
             saved
               ? (user ? (r.rev && !r.pending ? '已同步至 OOD' : '等待同步') : '本机版本')
@@ -224,12 +240,13 @@ export function showLibrary(tab, records, series, filter, user) {
           }
           ${small('remove', user ? '从所有设备移除' : '移除本机记录', 'bin', `data-id="${r.id}"`)}
         </div></div>`,
+          r.cover,
         )
       ).join('')
     }
   }
   const blank = saved
-    ? '将喜欢的创作配方保存为一个系列，随时回到任意版本。'
+    ? '保存创作配方，或从提示词生成图片。每张作品都能打开原配方继续创作。'
     : filter
     ? '点击提示词旁的星标，收藏喜欢的版本。'
     : '编辑配方后，这里会保留最近的创作。'

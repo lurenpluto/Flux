@@ -82,9 +82,7 @@ export function openSettings(os, first, read, commit, onSaved) {
       b.classList.toggle('dirty', dirty.includes(k))
       const el = b.querySelector('small')
       const { mode, group, model, policy } = draft[k]
-      el.textContent = k === 'render'
-        ? '预设 · ' + modeNames[mode]
-        : group
+      el.textContent = group
         ? '策略组 · ' + group.name
         : model
         ? model.split('@')[0].split(':reasoning-')[0]
@@ -96,7 +94,7 @@ export function openSettings(os, first, read, commit, onSaved) {
         ? '质量优先'
         : modeNames[mode]
       b.title = describe(draft[k])
-      mobile.options[keys.indexOf(k)].textContent = stages[k].title + (k === 'render' ? '（预设）' : '') +
+      mobile.options[keys.indexOf(k)].textContent = stages[k].title +
         (dirty.includes(k) ? ' · 已修改' : '')
     }
     mobile.value = stage
@@ -147,7 +145,7 @@ export function openSettings(os, first, read, commit, onSaved) {
         </div>
         <div id="agent-import" hidden></div>
         <div id="skill-fields"></div>
-        <p>正文会加入本步的 AI 请求和外部任务说明，不执行命令。请移除凭证和隐私信息。</p>
+        <p>正文会加入本步的 AI 请求。生图时，完整提示词会随作品保存。请移除凭证和隐私信息。</p>
       </section>
       <button class="reset-pref text-link" id="pref-reset">${icon('undo')}恢复这一步的默认设置</button>`
     const preview = get('#preview-route')
@@ -267,11 +265,13 @@ function routeEditor(os, stage, choice, root, invalidate) {
           ? '视觉模型'
           : stage === 'render'
           ? '文生图模型'
+          : stage === 'remix'
+          ? '图生图模型'
           : '语言模型'
       }
         <select id="pick-route"></select></label>
       ${
-        manual && stage !== 'render'
+        manual && stage !== 'render' && stage !== 'remix'
           ? '<label class="stack">推理级别<select id="pick-level"></select></label>'
           : ''
       }
@@ -394,9 +394,9 @@ function routeEditor(os, stage, choice, root, invalidate) {
           : '当前没有可选的' + prefix + '，可去 AI 中心配置后刷新。'
       }
       picker.onchange = () => {
-        invalidate()
         hint.className = 'route-hint'
         set(list[Number(picker.value)])
+        invalidate()
       }
     } catch {
       hint.textContent = (previous ? '已保存 · ' + previous + '。' : '') +

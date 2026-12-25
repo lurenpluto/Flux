@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { syncUI } from './sync-ui.mjs'
+import { readOutput } from '../web/media.js'
 import { Library } from '../web/library.js'
 import { services } from '../web/platform.js'
 import { fromIdea, fromImage, start } from '../web/recipe.js'
@@ -92,7 +93,16 @@ async function stop() {
 
 try {
   await mkdir(join(root, 'files'))
-  await writeFile(join(root, 'specs.json'), JSON.stringify({ [app]: spec }))
+  await writeFile(
+    join(root, 'specs.json'),
+    JSON.stringify({
+      [app]: spec,
+      aicc: {
+        storage_quota_mib: 128,
+        buckets: { outputs: { kind: 'data', data_policy: 'temp', default_ttl_days: 7 } },
+      },
+    }),
+  )
   await writeFile(
     join(root, 'auth.json'),
     JSON.stringify({ public_key: publicKey.export({ format: 'jwk' }).x, zone_owner: user }),
@@ -186,9 +196,48 @@ try {
   assert.equal(after.records.find((r) => r.recipe.idea === '冬天').parent, workId)
   assert.equal(after.rows.get(saved.id).recipe.photo, photo)
   console.log('PASS 存储服务重启后图片、作品来源和删除标记留存，旧版备份不会复活')
-  await syncUI(endpoint, token, api().scope)
+  const temp = bucket.userBucketId('aicc', user, 'outputs')
+  const sourceKey = app + '/result/snow.webp'
+  const picture = await client.putBytes(temp, sourceKey, await readFile('web/scenes/snow.webp'), {
+    contentType: 'image/webp',
+    if_none_match: '*',
+  })
+  const outputKey = app + '/' + picture.obj_id.slice(7, 23) + '/image-0'
+  await client.copy({ src_bucket_id: temp, src_key: sourceKey, dst_bucket_id: temp, dst_key: outputKey })
+  await client.delete(temp, sourceKey)
+  const appSession = session(user)
+  const reader = clientFor(appSession)
+  const load = () =>
+    readOutput({ getBucketClient: () => reader }, bucket, app, user, () => ({ user_id: user }), {
+      resource: { kind: 'named_object', obj_id: picture.obj_id },
+    })
+  await assert.rejects(load(), /未授权/)
+  await client.grant(temp, { grantee: { kind: 'app', id: app }, prefix: app + '/', actions: ['read'] })
+  await assert.rejects(reader.listObjects(temp, { prefix: app + '/' }), { code: 'permission_denied' })
+  const direct = await fetch(endpoint + '/ndm/proxy/v1/read/object/open', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + appSession },
+    body: JSON.stringify({ obj_id: picture.obj_id }),
+  })
+  assert.equal(direct.status, 403)
+  const raw = await load()
+  assert.deepEqual(Buffer.from(await raw.arrayBuffer()), await readFile('web/scenes/snow.webp'))
+  console.log('PASS 复现应用身份裸读 403 与列表权限拒绝，仅凭 AICC 目录 read 权限取回同一张原图')
+  await syncUI(endpoint, token, api().scope, { id: picture.obj_id, key: outputKey }, appSession)
+  await client.delete(temp, outputKey)
+  await stop()
+  await launch()
+  const restored = device()
+  await restored.sync()
+  const works = restored.records.filter((r) => r.picture)
+  assert.equal(works.length, 6)
+  const scene = works.find((r) => r.picture.taskId === 'initial')
+  assert.equal(works.filter((r) => r.parent === scene.rev.obj_id).length, 2)
+  const downloaded = await api().remote.original(scene.file)
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), await readFile('web/scenes/snow.webp'))
+  console.log('PASS AICC 临时输出移除与存储重启后，6 张作品、原图与派生关系完整')
   const audit = await api().remote.audit()
-  assert.equal(audit.ai, 4)
+  assert.equal(audit.ai, 5)
   assert(audit.deleted >= 2 && audit.series >= 2 && audit.draft === 1)
   const before = await api().remote.heads()
   await assert.rejects(api().remote.read(history.id, before.get(saved.id)), /内容校验/)

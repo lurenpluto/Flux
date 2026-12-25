@@ -135,7 +135,7 @@ export class Library {
     const payload = await api.prepare(row)
     if (!unchanged()) return
     if (head?.obj_id === payload.obj_id) {
-      await this.ack(row, head)
+      await this.ack(row, head, payload.file)
       return
     }
     const recovered = head && head.obj_id === row.attempt
@@ -148,10 +148,11 @@ export class Library {
     if (!unchanged()) return
     const rev = await api.write(row, payload, head)
     const latest = this.rows.get(id)
-    if (latest === row) await this.ack(row, rev)
+    if (latest === row) await this.ack(row, rev, payload.file)
     else if (latest?.attempt === payload.obj_id) await this.store({ ...latest, rev, attempt: null })
   }
-  async ack(row, rev) {
+  async ack(row, rev, file) {
+    if (file) row = { ...row, file, original: undefined }
     const author = row.kind === 'series' && !row.deleted ? this.os.remote.author : undefined
     await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
     this.refresh()
