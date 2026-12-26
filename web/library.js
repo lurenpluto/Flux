@@ -156,5 +156,14 @@ export class Library {
     const author = row.kind === 'series' && !row.deleted ? this.os.remote.author : undefined
     await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
     this.refresh()
+    if (row.picture && file && !row.deleted) {
+      const day = new Date(row.date).toISOString().slice(0, 10)
+      try {
+        await this.os.remote.archivePicture({ ...row, rev }, day)
+      } catch (e) {
+        if (e.halt) throw e
+        throw Error('作品已同步，图片目录未更新。可在「持续创作」中整理历史图片。')
+      }
+    }
   }
 }

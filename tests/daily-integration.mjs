@@ -60,7 +60,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.4.2')
+        assert.equal(info.version, '0.4.3')
         for (
           const path of ['/', '/app.js', '/sdk/browser.mjs', '/daily-ui.js', '/daily-review.js', '/daily.css']
         ) {
@@ -118,10 +118,10 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.4.2 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.4.3 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
-  const p = await store.save(createPlan(
+  const originalPlan = createPlan(
     row,
     {
       name: row.name,
@@ -139,7 +139,10 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     },
     initial,
     Date.now() - 86400000,
-  ))
+  )
+  originalPlan.schema = 'flux.plan.v1'
+  for (const key of ['audience', 'captionNotes']) delete originalPlan[key]
+  const p = await store.save(originalPlan)
   let r
   assert.equal((await store.runs(p)).length, 0)
   const changed = { ...row, recipe: { ...start(), ref: false, title: '已修改的原配方' } }
@@ -158,6 +161,8 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     const saved = await store.entry(r.image.id)
     assert.equal(saved.parent, row.rev.obj_id)
     assert.equal(saved.rev.obj_id, run.work)
+    assert.match(run.archive ?? '', /^Pictures\/[^/]+\/\d{4}-\d{2}\/\d{4}-\d{2}-\d{2}_.+\.webp$/)
+    assert.equal(await api.remote.archivePicture(saved, run.day), run.archive)
     assert(saved.cover.startsWith('data:image/jpeg;base64,'))
     await api.remote.verifyPicture(saved)
     console.log(
@@ -191,6 +196,88 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await b.click('nav [data-tab=daily]')
     await b.p.getByText('已暂停', { exact: true }).waitFor()
     assert(await b.fit())
+    const form = '#daily-form '
+    await a.click('[data-do=edit]')
+    await b.click('[data-do=edit]')
+    assert.equal(await b.p.locator(form + '[name=title]').inputValue(), p.name)
+    assert.equal(await b.p.locator(form + '[name=theme]').inputValue(), p.theme)
+    assert.equal(await b.p.locator(form + '[name=audience]').inputValue(), 'manual')
+    assert(await b.p.locator(form + '[name=source]').isDisabled())
+    await b.p.locator(form + '[name=time]').fill('19:35')
+    await b.p.locator(form + '[name=theme]').fill('茶馆里的新朋友')
+    await b.p.locator(form + '[name=captionNotes]').fill('以猫的第一人称写一首短诗')
+    await b.p.locator(form + '[name=audience]').selectOption('friends')
+    await b.p.evaluate(() => {
+      globalThis.modelRpc = (method) => {
+        if (method === 'models.list') {
+          return { models: [{ exact_model: 'second@cloud', api_types: ['image.img2img'] }] }
+        }
+        throw Error('unexpected method ' + method)
+      }
+      globalThis.agentRpc = (service, method) => {
+        if (service === 'homestation' && method === 'portal.home') {
+          return {
+            viewer: { user: 'alice', terms: globalThis.agreed ? { version: 1 } : null },
+          }
+        }
+        throw Error('unexpected service ' + service)
+      }
+    })
+    await b.click(form + '.dl-policy summary')
+    await b.click(form + '[data-policy=vary]')
+    assert.equal(await b.p.locator('#phase option').count(), 3)
+    await b.click('#settings .route-policy summary')
+    await b.p.locator('#profile').selectOption('quality')
+    await b.p.locator('#skill').selectOption('custom')
+    await b.p.locator('#skill-name').fill('猫猫日记')
+    await b.p.locator('#skill-text').fill('每天记录一位新朋友的外貌。')
+    await b.p.locator('#phase').selectOption('remix')
+    await b.click('#settings [data-mode=model]')
+    await b.p.locator('#pick-route').selectOption('0')
+    assert(await b.fit())
+    await b.click('#pref-save')
+    await b.p.locator('#settings').waitFor({ state: 'hidden' })
+    assert.equal((await store.plan(p)).time, p.time)
+    await b.p.locator(form + '[type=submit]').scrollIntoViewIfNeeded()
+    assert(await b.fit())
+    await b.p.screenshot({ path: 'test-results/daily-edit-mobile.png' })
+    b.p.once('dialog', (d) => d.accept())
+    await b.click(form + '[type=submit]')
+    await b.p.locator(form + '.dl-error').filter({ hasText: /同意发布协议/ }).waitFor()
+    assert.equal((await store.plan(p)).schema, 'flux.plan.v1')
+    await b.p.evaluate(() => {
+      globalThis.agreed = true
+    })
+    b.p.once('dialog', (d) => d.accept())
+    await b.click(form + '[type=submit]')
+    await b.p.locator('#daily-edit').waitFor({ state: 'hidden' })
+    const edited = await store.plan(p)
+    assert.equal(edited.schema, 'flux.plan.v2')
+    assert.equal(edited.status, 'paused')
+    assert.equal(edited.work, p.work)
+    assert.equal(edited.time, '19:35')
+    assert.equal(edited.theme, '茶馆里的新朋友')
+    assert.equal(edited.captionNotes, '以猫的第一人称写一首短诗')
+    assert.equal(edited.choices.vary.policy.profile, 'quality')
+    assert.equal(edited.choices.vary.skill.name, '猫猫日记')
+    assert.equal(edited.choices.paint.model, 'second@cloud')
+    assert.equal(edited.audience, 'friends')
+    assert.equal((await store.runs(p))[0].rev.version, r.rev.version)
+    assert(!(await api.remote.heads()).has('ai-vary'))
+    await a.click(form + '[type=submit]')
+    await a.p.locator(form + '.dl-error').filter({ hasText: /另一台设备/ }).waitFor()
+    await a.p.keyboard.press('Escape')
+    await a.click('[data-do=refresh]')
+    await a.p.locator('#daily .dl-header').filter({ hasText: /19:35/ }).waitFor()
+    await a.click('[data-do=edit]')
+    assert.equal(await a.p.locator(form + '[name=audience]').inputValue(), 'friends')
+    await a.p.keyboard.press('Escape')
+    b.p.once('dialog', (d) => d.accept())
+    await b.click('[data-do=archive]')
+    await b.p.getByText('图片目录已核对 1 张').first().waitFor()
+    console.log(
+      'PASS edit v1 plan in place, paused, pinned source, policy, Skill, model, consent, conflict and archive',
+    )
     await b.click('[data-do=new]')
     await b.p.locator('#daily-edit [name=title]').fill('星夜小镇')
     await b.click('#daily-form .dl-pair label:nth-child(2)')
@@ -300,7 +387,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
       })
     }
     const legacyRun = { ...failed, schema: 'flux.run.v1' }
-    for (const key of ['timeline', 'aspect', 'paintStage', 'negative']) delete legacyRun[key]
+    for (const key of ['timeline', 'aspect', 'paintStage', 'negative', 'config']) delete legacyRun[key]
     await store.save(legacyRun)
     await b.click('[data-do=refresh]')
     await b.p.locator(item + ' .dl-error').filter({ hasText: 'provider_error' }).waitFor()
@@ -391,4 +478,20 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
       'PASS image timeout, failure notice, copy, v1 recovery, temporary model, OOD, caption and success notice',
     )
   })
+  const auto = await store.save(
+    createPlan(
+      row,
+      { ...originalPlan, name: '每日星光', captionNotes: '写成五言诗', audience: 'followers' },
+      initial,
+      Date.now() - 86400000,
+    ),
+  )
+  await withWorker(endpoint, token, appSession, assertion, async (log) => {
+    const [run] = await store.runs(auto)
+    assert.equal(run.state, 'done', run.error)
+    assert.equal(run.publication.entry, 'sample-entry')
+    assert.match(run.captionInstruction, /写成五言诗/)
+    assert.match(log, /vary,paint,caption,register,publish,notify/)
+    console.log('PASS packaged Deno publisher · caption notes, original file, visibility and notice')
+  }, 'publish')
 }

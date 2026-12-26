@@ -17,7 +17,8 @@ import { bucket, buckyos, ndm, ndn } from '../dist/sdk/browser.mjs'
 const app = 'flux.lurenpluto.bns.did'
 const user = 'alice'
 const binary = process.env.FLUX_NFS_BIN || '/opt/buckyos/bin/nfs-server/nfs_server'
-const spec = JSON.parse(await readFile('dapp_meta/app.json', 'utf8')).service_config_tips
+const manifest = JSON.parse(await readFile('dapp_meta/app.json', 'utf8'))
+const spec = { ...manifest.service_config_tips, show_name: manifest.show_name }
 const root = await mkdtemp(join(tmpdir(), 'flux-storage-'))
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -92,8 +93,33 @@ async function stop() {
   }
 }
 
+async function verifyProjection(client, row, key) {
+  const assets = bucket.userBucketId(app, user, 'assets')
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
+  const request = async (method, options = {}) => {
+    const res = await fetch(endpoint + '/nfs/v1/' + method, {
+      headers, method: 'POST', body: JSON.stringify({ args: {}, ...options }),
+    })
+    const reply = await res.json()
+    assert.equal(reply.ok, true, method + ' ' + JSON.stringify(reply.error))
+    return reply.result
+  }
+  const { session } = await request('hello')
+  const path = '/home/' + user + '/Apps/Flux/assets/' + key
+  const info = await request('stat', { session, at: { realm: 'dfs', path }, want: ['base', 'ident', 'access'] })
+  assert(info.flags.includes('read_only'))
+  const read = info.access_urls.find((item) => item.kind === 'read')
+  const res = await fetch(new URL(read.url, endpoint), { headers })
+  assert.equal(res.status, 200)
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  assert.equal(bytes.length, row.file.size)
+  assert.equal(Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex'), row.file.sha256)
+  assert.equal((await client.get(assets, key)).obj_id, row.file.obj_id)
+  console.log('PASS 文件管理器投影 /home/alice/Apps/Flux/assets/Pictures · 只读、路径与原图校验')
+}
+
 async function suite() {
-  await mkdir(join(root, 'files'))
+  await mkdir(join(root, 'files', user), { recursive: true })
   await writeFile(
     join(root, 'specs.json'),
     JSON.stringify({
@@ -145,7 +171,31 @@ async function suite() {
     )
   if (process.argv.includes('--daily')) {
     const { dailyTest } = await import('./daily-integration.mjs')
-    await dailyTest(api(), endpoint, token, session(user, false, 'app'), syncUI, session(user, false, 'assertion'))
+    const assets = bucket.userBucketId(app, user, 'assets')
+    await client.grant(assets, { grantee: { kind: 'app', id: app }, prefix: 'renders/', actions: ['read', 'write'] })
+    const appToken = session(user, false, 'app')
+    const proof = async (auth, obj_id) => {
+      const res = await fetch(endpoint + '/ndm/v1/store/get_object', {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + auth },
+        body: JSON.stringify({ obj_id }),
+      })
+      await res.body?.cancel()
+      return res.status
+    }
+    const key = 'renders/owner.webp'
+    const owner = await client.putBytes(assets, key, await readFile('web/scenes/snow.webp'), { contentType: 'image/webp' })
+    assert.equal((await clientFor(appToken).get(assets, key)).obj_id, owner.obj_id)
+    assert.equal(await proof(appToken, owner.obj_id), 403)
+    await dailyTest(api(), endpoint, token, appToken, syncUI, session(user, false, 'assertion'))
+    const store = api().remote.daily
+    const plan = (await store.plans()).find((p) => p.name === '每日星光')
+    const [r] = await store.runs(plan)
+    const row = await store.entry(r.image.id)
+    await verifyProjection(client, row, r.archive)
+    assert.equal(await proof(appToken, row.file.obj_id), 200)
+    assert.equal(await proof(session(user), row.file.obj_id), 200)
+    assert.equal(await proof(session('bob', true), row.file.obj_id), 403)
+    console.log('PASS 原图由脚本会话直接写入，脚本和本人网页通过 NDM 对象核验，只有桶权限或其他账号无法读取')
     return
   }
   const device = (os = api(), rows = []) => new Library({ replace: async () => {} }, os, rows)
@@ -245,7 +295,19 @@ async function suite() {
   assert.match(board.find((r) => r.picture.index === 2).recipe.fields.motion.zh, /移焦到杯沿/)
   const scene = works.find((r) => r.picture.taskId === 'initial')
   assert.equal(works.filter((r) => r.parent === scene.rev.obj_id).length, 2)
+  const aliases = await client.listObjects(assets, { prefix: 'Pictures/' })
+  assert.equal(aliases.items.length, works.length)
+  const alias = aliases.items.find((i) => i.key.includes(scene.id)).key
+  await verifyProjection(client, scene, alias)
+  await client.delete(assets, alias)
   await api().remote.verifyPicture(scene)
+  const day = new Date(scene.date).toISOString().slice(0, 10)
+  await client.putBytes(assets, alias, new Uint8Array([5]), { if_none_match: '*' })
+  await assert.rejects(api().remote.archivePicture(scene, day), /同名文件/)
+  assert.equal((await client.get(assets, alias)).size, 1)
+  await client.delete(assets, alias)
+  assert.equal(await api().remote.archivePicture(scene, day), alias)
+  console.log('PASS 删除目录项不影响原作，整理旧作不覆盖冲突并可补齐')
   await assert.rejects(api().remote.verifyPicture({ ...scene, rev: board[0].rev }), /作品版本已变化/)
   const downloaded = await api().remote.original(scene.file)
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), await readFile('web/scenes/snow.webp'))

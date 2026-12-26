@@ -1,4 +1,14 @@
-import { atLimit, due, localTime, newRun, paintChoice, steps, timeline } from '../web/daily.js'
+import {
+  atLimit,
+  due,
+  localTime,
+  newRun,
+  paintChoice,
+  resumeRun,
+  runPlan,
+  shareAudience,
+  steps,
+} from '../web/daily.js'
 import { modelError } from '../web/aicc.js'
 import { applyAnswer, generate, handoff, scope } from '../web/recipe.js'
 import { artwork, plan } from '../web/batch.js'
@@ -19,7 +29,11 @@ export function notice(p, r, owner, zone) {
   const title = failed ? 'Flux · 持续创作未完成' : 'Flux · 今日新作'
   const note = r.work ? '作品已保存。' : r.fields ? '衍生配方已保留。' : ''
   const message = '《' + p.name + '》的 ' + r.day +
-    (failed ? ' ' + steps[r.step] + '失败。' + note + '打开 Flux 查看详情。' : ' 作品已保存到我的系列。')
+    (failed
+      ? ' ' + steps[r.step] + '失败。' + note + '打开 Flux 查看详情。'
+      : r.publication
+      ? ' 作品已保存并发布到 HomeStation。'
+      : ' 作品已保存到我的系列。')
   return {
     to_user: owner,
     kind: 'notice',
@@ -88,11 +102,11 @@ function parseReply(read) {
   }
 }
 
-async function execute(api, p, r, runs, notify, now) {
+async function execute(api, current, r, runs, notify, now) {
   const { remote } = api
   const store = remote.daily
-  r.timeline = timeline(r)
-  r.schema = 'flux.run.v2'
+  resumeRun(current, r)
+  const p = runPlan(current, r)
   const previous = r.timeline.at(-1)
   if (previous?.state === 'running') {
     previous.state = 'interrupted'
@@ -112,7 +126,7 @@ async function execute(api, p, r, runs, notify, now) {
     r.rev = (await store.save(r)).rev
   }
   async function active() {
-    const fresh = await store.plan(p)
+    const fresh = await store.plan(current)
     return fresh?.status === 'active' && fresh.rev.obj_id === p.rev.obj_id
   }
   async function begin(step) {
@@ -198,10 +212,19 @@ async function execute(api, p, r, runs, notify, now) {
       if (saved?.rev?.obj_id !== payload.obj_id) throw Error('作品已提交，尚未确认 OOD 版本')
     }
     r.work = saved.rev.obj_id
+    if (!r.archive) {
+      try {
+        r.archive = await remote.archivePicture(saved, r.day)
+        delete r.archiveError
+      } catch (e) {
+        if (e.halt) throw e
+        r.archiveError = true
+      }
+    }
     if (p.caption !== 'off' && !r.caption) {
       if (!await begin('caption')) return
       const choice = p.choices.caption
-      const brief = captionPlan([saved], p.caption, p.voice, '')
+      const brief = captionPlan([saved], p.caption, p.voice, p.captionNotes)
       const content = await captionContent(brief, choice.skill)
       r.captionInstruction = content[0].text
       await checkpoint('caption')
@@ -215,6 +238,19 @@ async function execute(api, p, r, runs, notify, now) {
       )
       r.captions = parseReply(() => readCaptions(raw))
       r.caption = r.captions[0]
+    }
+    const audience = shareAudience(current, r)
+    if (audience && !r.publication) {
+      if (!await begin('publish')) return
+      const receipt = await api.publish(saved, r, audience, active)
+      if (!receipt) {
+        finish('interrupted')
+        await checkpoint('publish', 'queued')
+        return
+      }
+      r.publication = receipt
+    } else if (r.config.grant && !r.publication) {
+      r.publishSkipped = true
     }
     if (p.notify && !r.delivery) {
       if (!await begin('notify')) return
@@ -235,12 +271,12 @@ async function execute(api, p, r, runs, notify, now) {
     if (e.diagnostic) event.diagnostic = e.diagnostic
     if (p.notify && r.step !== 'notify') event.notice = 'pending'
     await checkpoint(r.step, 'failed')
-    await sendFailure(store, p, r, notify, now)
+    await sendFailure(store, current, r, notify, now)
     if (
       !r.work && r.day === localTime(p.zone, now()).day &&
       runs.filter((x) => x.day < r.day).slice(0, 2).filter((x) => x.state === 'failed' && !x.work).length === 2
     ) {
-      await store.save({ ...p, status: 'paused', reason: '连续三次未能出图，已暂停' })
+      await store.save({ ...current, status: 'paused', reason: '连续三次未能出图，已暂停' })
     }
   }
 }

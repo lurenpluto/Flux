@@ -15,9 +15,12 @@ export const steps = {
   render: '生成图片',
   save: '保存到系列',
   caption: '撰写文案',
+  publish: '发布到 HomeStation',
   notify: '发送通知',
   done: '已完成',
 }
+export const audiences = { manual: '手动分享', friends: '好友可见', followers: '关注者可见', public: '公开' }
+const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2'].includes(p?.schema)
 export const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 
 export function localTime(zone, now = Date.now()) {
@@ -36,7 +39,7 @@ export function localTime(zone, now = Date.now()) {
 
 export function planKey(p) {
   if (
-    p?.schema !== 'flux.plan.v1' || !uuid(p.id) || !uuid(p.source) || !work(p.work) ||
+    !isPlan(p) || !uuid(p.id) || !uuid(p.source) || !work(p.work) ||
     typeof p.name !== 'string' || !p.name.trim() || p.name.length > 48 ||
     typeof p.theme !== 'string' || p.theme.length > 240 ||
     !Number.isSafeInteger(p.since) || p.since <= 0 || !Number.isInteger(p.level) || !levels[p.level] ||
@@ -51,20 +54,80 @@ export function planKey(p) {
   ) {
     throw Error('创作计划无效，请检查配方、时间和每月上限')
   }
+  if (p.schema === 'flux.plan.v2') {
+    if (
+      typeof p.audience !== 'string' || typeof p.captionNotes !== 'string' || p.captionNotes.length > 240 ||
+      !Object.hasOwn(audiences, p.audience) ||
+      (p.audience === 'manual' ? p.grant !== undefined : p.caption === 'off' || !uuid(p.grant))
+    ) {
+      throw Error('请检查文案要点和自动分享的可见范围')
+    }
+    if (
+      p.legacy && (p.legacy.schema !== 'flux.plan.v1' || p.legacy.id !== p.id ||
+        p.legacy.work !== p.work || p.legacy.source !== p.source)
+    ) throw Error('原计划版本不一致')
+    if (p.legacy) planKey(p.legacy)
+  }
   localTime(p.zone)
   for (const k of ['vary', 'paint', 'caption']) validateChoice(p.choices?.[k])
   return 'daily/plans/' + p.id
 }
 
-export function createPlan(row, values, preference, now = Date.now()) {
+function snapshot({ rev, legacy, ...plan }) {
+  return structuredClone(plan)
+}
+
+export function resumeRun(p, r) {
+  if (r.schema === 'flux.run.v3') return
+  r.timeline = timeline(r)
+  r.schema = 'flux.run.v3'
+  r.config = snapshot(p.legacy ?? p)
+  delete r.config.grant
+  if (r.config.schema === 'flux.plan.v2') r.config.audience = 'manual'
+}
+
+export function runPlan(p, r) {
+  const original = r.schema === 'flux.run.v3' ? r.config : p.legacy ?? p
+  const { choices, locks, level, theme, caption, voice } = original
+  return {
+    ...p,
+    choices,
+    locks,
+    level,
+    theme,
+    caption,
+    voice,
+    captionNotes: original.schema === 'flux.plan.v2' ? original.captionNotes : '',
+  }
+}
+
+export function shareAudience(p, r) {
+  const config = r.schema === 'flux.run.v3' && r.config
+  if (
+    p.schema === 'flux.plan.v2' && config?.schema === 'flux.plan.v2' && p.grant &&
+    p.grant === config.grant && p.audience === config.audience
+  ) return p.audience
+}
+
+export function createPlan(row, values, preference, now = Date.now(), current) {
   if (row?.kind !== 'series' || row.deleted || row.pending || !row.rev || row.recipe.format !== 'image') {
     throw Error('请选择已同步到 OOD 的图片配方或作品')
   }
+  if (current) {
+    planKey(current)
+    if (
+      current.status === 'ended' || current.source !== row.id || current.work !== row.rev.obj_id ||
+      current.name !== values.name.trim()
+    ) throw Error('无法修改已结束的计划、目标系列或原配方版本')
+  }
+  const audience = values.audience ?? 'manual'
   const plan = {
     ...values,
+    audience,
+    captionNotes: (values.captionNotes ?? '').trim(),
     name: values.name.trim(),
     theme: values.theme.trim(),
-    schema: 'flux.plan.v1',
+    schema: 'flux.plan.v2',
     id: crypto.randomUUID(),
     status: 'active',
     since: now,
@@ -76,6 +139,20 @@ export function createPlan(row, values, preference, now = Date.now()) {
       caption: preference(['image', 'both'].includes(values.caption) ? 'captionVision' : 'caption'),
     }),
   }
+  if (audience !== 'manual') plan.grant = current?.audience === audience && current.grant || crypto.randomUUID()
+  else delete plan.grant
+  if (current) {
+    plan.id = current.id
+    plan.rev = current.rev
+    plan.status = current.status
+    if (current.reason) plan.reason = current.reason
+    if (current.schema === 'flux.plan.v1') plan.legacy = snapshot(current)
+    else if (current.legacy) plan.legacy = current.legacy
+    if (
+      current.time === plan.time && current.zone === plan.zone && current.days.length === plan.days.length &&
+      current.days.every((d) => plan.days.includes(d))
+    ) plan.since = current.since
+  }
   planKey(plan)
   if (plan.end && plan.end < localTime(plan.zone, now).day) throw Error('结束日期已过')
   if (visible(row.recipe).every((k) => plan.locks.includes(k))) throw Error('至少保留一个可变化的配方字段')
@@ -84,7 +161,8 @@ export function createPlan(row, values, preference, now = Date.now()) {
 
 export function runKey(r) {
   if (
-    !['flux.run.v1', 'flux.run.v2'].includes(r?.schema) || !uuid(r.plan) || !uuid(r.id) || !date(r.day) ||
+    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3'].includes(r?.schema) || !uuid(r.plan) || !uuid(r.id) ||
+    !date(r.day) ||
     !states.includes(r.state) || typeof r.step !== 'string' || !Object.hasOwn(steps, r.step) ||
     !work(r.source) ||
     !uuid(r.image?.id) || !uuid(r.image.key) || !uuid(r.varyKey) || !uuid(r.captionKey) ||
@@ -95,7 +173,21 @@ export function runKey(r) {
     typeof r.image.sent !== 'boolean' || (r.caption != null && typeof r.caption !== 'string') ||
     (r.work && !work(r.work)) || !Number.isSafeInteger(r.updated)
   ) throw Error('创作记录无法识别')
-  if (r.schema === 'flux.run.v2') {
+  if (r.schema === 'flux.run.v3') {
+    planKey(r.config)
+    if (
+      (r.archive !== undefined && (typeof r.archive !== 'string' || !r.archive.startsWith('Pictures/'))) ||
+      (r.archiveError !== undefined && typeof r.archiveError !== 'boolean') ||
+      (r.publishSkipped !== undefined && typeof r.publishSkipped !== 'boolean')
+    ) throw Error('无法识别创作结果')
+    if (r.config.id !== r.plan || r.config.work !== r.source) throw Error('执行时的计划版本不一致')
+    if (
+      r.publication && (!shareAudience(r.config, r) || r.publication.key !== 'flux-' + r.id ||
+        typeof r.publication.entry !== 'string' || !r.publication.entry)
+    ) throw Error('无法识别发布回执')
+  }
+  if (r.schema !== 'flux.run.v3' && r.publication) throw Error('旧版记录不支持自动发布')
+  if (r.schema !== 'flux.run.v1') {
     if (
       !Array.isArray(r.timeline) || r.timeline.some((item) =>
         !item || !Object.hasOwn(steps, item.step) ||
@@ -114,7 +206,8 @@ export function runKey(r) {
 
 export function newRun(p, day, now = Date.now()) {
   return {
-    schema: 'flux.run.v2',
+    schema: 'flux.run.v3',
+    config: snapshot(p),
     timeline: [],
     id: crypto.randomUUID(),
     plan: p.id,
@@ -155,7 +248,7 @@ export function canRetry(p, r, day) {
 }
 
 export function timeline(r) {
-  if (r.schema === 'flux.run.v2') return r.timeline
+  if (r.schema !== 'flux.run.v1') return r.timeline
   const log = Object.keys(steps).filter((step) => r.calls[step] || (step === r.step && r.state === 'failed'))
   return log.map((step) => {
     const item = { step, state: step === r.step ? r.state === 'failed' ? 'failed' : 'interrupted' : 'done' }
@@ -195,7 +288,7 @@ export function retryRun(r, now = Date.now(), model = '') {
   if (r.state !== 'failed') throw Error('该记录已不需要重试')
   const issue = {
     ...r,
-    schema: 'flux.run.v2',
+    schema: r.schema === 'flux.run.v1' ? 'flux.run.v2' : r.schema,
     timeline: timeline(r),
     calls: { ...r.calls },
     state: 'queued',
@@ -226,7 +319,7 @@ export function retryRun(r, now = Date.now(), model = '') {
 
 export function dailyStore({ known, call, encode, register, objects, read }) {
   const cache = new Map()
-  const keyOf = (v) => v?.schema === 'flux.plan.v1' ? planKey(v) : runKey(v)
+  const keyOf = (v) => isPlan(v) ? planKey(v) : runKey(v)
   async function get(key, rev) {
     const binding = rev || await known(objects, key)
     if (!binding) return null

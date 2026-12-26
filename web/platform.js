@@ -1,5 +1,5 @@
 import { captionContent } from './caption.js'
-import { station } from './station.js'
+import { publisher, station } from './station.js'
 import { readOutput } from './media.js'
 import { aicc, timed } from './aicc.js'
 import { videoRequest } from './video.js'
@@ -175,6 +175,7 @@ export function services(os, bucket, user, ndn, ndm, imaging) {
     },
     scope: JSON.stringify([zone, user, APP]),
     remote,
+    ...remote && publisher(os, remote, check),
     share: remote && station(os, remote, check),
     async pull(known, receive) {
       const client = os.getBucketClient()

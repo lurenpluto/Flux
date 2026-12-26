@@ -32,17 +32,17 @@ const modeNames = { system: '跟随系统', group: '策略组', model: '指定�
 const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
 const option = (label, value) => new Option(label, String(value))
 
-export function openSettings(os, first, read, commit, onSaved) {
+export function openSettings(os, first, read, commit, onSaved, planStages) {
   const dialog = $('#settings')
   const get = (s) => dialog.querySelector(s)
-  const keys = Object.keys(stages)
+  const keys = planStages ?? Object.keys(stages)
   const saved = Object.fromEntries(keys.map((k) => [k, read(k)]))
   const draft = structuredClone(saved)
   const options = Object.fromEntries(keys.map((k) => [k, {}]))
   const edits = () => keys.filter((k) => changed(saved[k], draft[k]))
   let stage = first, saving = false
   dialog.innerHTML = `
-    <div class="line pref-head"><h2 id="settings-title">${icon('settings')} AI 设置</h2>
+    <div class="line pref-head"><h2 id="settings-title">${icon('settings')} ${planStages ? '此计划的 AI 设置' : 'AI 设置'}</h2>
       <button class="icon" data-dismiss aria-label="关闭设置">${icon('x')}</button></div>
     <div class="pref-layout">
       <aside class="pref-nav" aria-label="创作步骤">
@@ -61,9 +61,9 @@ export function openSettings(os, first, read, commit, onSaved) {
     </div>
     <div class="pref-bottom">
       <div id="pref-error" role="alert" hidden></div>
-      <div class="line"><small>${os.user ? '设置随账号同步到 OOD' : '设置仅保存在此浏览器'}</small>
+      <div class="line"><small>${planStages ? '仅用于此计划，保存计划后生效' : os.user ? '设置随账号同步到 OOD' : '设置仅保存在此浏览器'}</small>
       <div class="group">
-        <button data-dismiss class="btn">取消</button><button id="pref-save" class="btn primary">保存设置</button>
+        <button data-dismiss class="btn">取消</button><button id="pref-save" class="btn primary">${planStages ? '应用到计划' : '保存设置'}</button>
       </div></div>
     </div>`
   const error = get('#pref-error')

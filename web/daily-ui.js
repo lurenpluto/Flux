@@ -1,6 +1,17 @@
 import { dailyReview, errorTitle, noticeStatus, retryTitle } from './daily-review.js'
+import { openSettings } from './settings.js'
 import { usageLabel } from './usage.js'
-import { atLimit, canRetry, createPlan, localTime, meteredCalls, newRun, steps, weekdays } from './daily.js'
+import {
+  atLimit,
+  audiences,
+  canRetry,
+  createPlan,
+  localTime,
+  meteredCalls,
+  newRun,
+  steps,
+  weekdays,
+} from './daily.js'
 import { $, button, esc } from './view.js'
 import { icon } from './icons.js'
 import { dimensions, levels, variationDirections } from './catalog.js'
@@ -24,18 +35,18 @@ function nextDay(p, runs, now = Date.now()) {
   return ''
 }
 
-function editor({ rows, row, store, preference, created, settings }) {
+function editor({ rows, row, store, preference, created, os, current }) {
   const dialog = $('#daily-edit')
   if (!rows.length) throw Error('请先把一份图片配方或图片作品同步到「我的系列」')
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+  const zone = current?.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai')
   const zones = [...new Set([zone, 'Asia/Shanghai', 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])])]
   const options = (pairs) =>
     pairs.map(([key, name]) => `<option value="${esc(key)}">${esc(name)}</option>`).join('')
   dialog.innerHTML = `<form id="daily-form">
-    <div class="line modal-head"><h2 id="daily-title">新建创作计划</h2>
+    <div class="line modal-head"><h2 id="daily-title">${current ? '编辑创作计划' : '新建创作计划'}</h2>
       <button class="icon" type="button" aria-label="关闭">${icon('x')}</button></div>
-    <div class="dl-source"><div id="dl-preview"></div><label>从我的系列选择
-      <select name="source">${
+    <div class="dl-source"><div id="dl-preview"></div><label>${current ? '原配方 · 固定版本' : '从我的系列选择'}
+      <select name="source" ${current ? 'disabled' : ''}>${
     options(
       rows.map(
         (r) => [
@@ -47,7 +58,9 @@ function editor({ rows, row, store, preference, created, settings }) {
     )
   }</select>
       <small id="dl-base"></small></label></div>
-    <label>保存到系列<input name="title" required maxlength="48" placeholder="为新系列起个名字"></label>
+    <label>保存到系列<input name="title" ${
+    current ? 'readonly' : ''
+  } required maxlength="48" placeholder="为新系列起个名字"></label>
     <fieldset><legend>创作方式</legend><div class="dl-pair">
       <label><input type="radio" name="mode" value="free" checked>自由衍生</label>
       <label><input type="radio" name="mode" value="theme">主题探索</label></div>
@@ -72,47 +85,100 @@ function editor({ rows, row, store, preference, created, settings }) {
       <label>文案风格<select name="voice">${
     options(Object.entries(voices).map(([k, [v]]) => [k, v]))
   }</select></label></div>
+    <label class="dl-notes">文案要点（可选）<textarea name="captionNotes" maxlength="240" rows="2" placeholder="例如，用小猫的口吻写一段 60 字的旅行日记，结尾留一个问题"></textarea></label>
+    <div class="dl-publish">
+      <label>分享到 HomeStation<select name="audience">${
+    options(Object.entries(audiences).map(([k, v]) => [k, k === 'manual' ? v : '自动发布 · ' + v]))
+  }</select></label>
+      <small id="dl-publish-hint"></small>
+    </div>
     <label class="dl-check"><input type="checkbox" name="notify" checked>创作成功或失败时，通过 BuckyOS 通知我</label>
     <details class="dl-policy"><summary>模型、策略和 Skill</summary>
-      <p>创建时保存以下设置。点选步骤可修改对应的全局 AI 设置。</p><div></div></details>
+      <p>点选步骤调整此计划的模型、策略和 Skill。全局设置和其他计划保持不变。</p><div></div></details>
     <div class="dl-foot"><p id="dl-summary"></p><p class="dl-error" role="alert"></p>
-      <button class="btn primary" type="submit">${icon('check')}开启持续创作</button></div>
+      <button class="btn primary" type="submit">${icon('check')}${
+    current ? '保存修改' : '开启持续创作'
+  }</button></div>
   </form>`
   const form = dialog.querySelector('form')
   const el = (name) => form.elements.namedItem(name)
   const selected = () => rows.find((r) => r.id === el('source').value)
+  const choices = Object.fromEntries(Object.keys(stages).map((k) => [k, structuredClone(preference(k))]))
+  const choice = (k) => choices[k]
+  if (current) {
+    choices.vary = current.choices.vary
+    choices[row.recipe.ref ? 'remix' : 'render'] = current.choices.paint
+    choices[['image', 'both'].includes(current.caption) ? 'captionVision' : 'caption'] = current.choices.caption
+  }
   const explain = () => {
     const r = selected(), mode = el('caption').value
     const stagesUsed = ['vary', r.recipe.ref ? 'remix' : 'render']
     if (mode !== 'off') stagesUsed.push(mode === 'prompt' ? 'caption' : 'captionVision')
-    el('voice').disabled = mode === 'off'
+    const off = mode === 'off'
+    el('voice').disabled = el('audience').disabled = off
+    form.querySelector('.dl-notes').hidden = off
+    if (off) el('audience').value = 'manual'
+    const audience = el('audience').value
+    const auto = audience !== 'manual'
+    $('#dl-publish-hint').textContent = off
+      ? '开启文案后可自动发布图文。'
+      : auto
+      ? '请先在 HomeStation 同意发布协议。完成后直接发布原图和第一条 AI 文案，未经人工审核。不会发布到 Zone 动态。'
+      : '作品只保存到自己的 OOD，可在创作记录中手动分享。'
+    form.querySelector('.dl-publish').classList.toggle('enabled', auto)
     const theme = el('mode').value === 'theme'
     el('theme').hidden = !theme
     el('theme').required = theme
     $('#dl-summary').textContent = '每个创作日最多 1 幅，预计 ' + stagesUsed.length +
-      ' 次 AI 调用，可能计费。到点开始，仅自己可见。'
+      ' 次 AI 调用，可能计费。' + (auto ? '自动发布 · ' + audiences[audience] + '。' : '') +
+      (current
+        ? '修改从下一幅新作生效，已创建的任务沿用原创作设置。' +
+          (current.status === 'paused' ? '保存后仍为暂停状态。' : '')
+        : '')
     const list = form.querySelector('.dl-policy div')
     list.innerHTML = stagesUsed.map((k) =>
-      `<button type="button" data-policy="${k}">${stages[k].title}<span>${esc(describe(preference(k)))}</span>${
+      `<button type="button" data-policy="${k}">${stages[k].title}<span>${esc(describe(choice(k)))}</span>${
         icon('next')
       }</button>`
     ).join('')
-    for (const b of list.children) b.onclick = () => settings(b.dataset.policy, explain)
+    for (const b of list.children) {
+      b.onclick = () =>
+        openSettings(
+          os,
+          b.dataset.policy,
+          choice,
+          (k, v) => {
+            choices[k] = v
+          },
+          explain,
+          stagesUsed,
+        )
+    }
   }
   function reset() {
     const r = selected(), d = r.recipe, src = r.cover || source(d)
-    el('title').value = r.name
-    el('level').value = d.level
+    el('title').value = current?.name ?? r.name
+    el('level').value = current?.level ?? d.level
     $('#dl-base').textContent = d.aspect + ' · ' + (d.ref ? '沿用配方参考图' : '文字生图') + ' · 固定此版本'
     $('#dl-preview').innerHTML = src ? `<img src="${esc(src)}" alt="">` : icon('type')
     $('#dl-locks').innerHTML = visible(d).map((k) =>
-      `<label><input type="checkbox" name="lock" value="${k}" ${d.locks.includes(k) ? 'checked' : ''}>${
-        dimensions[k]
-      }</label>`
+      `<label><input type="checkbox" name="lock" value="${k}" ${
+        (current?.locks ?? d.locks).includes(k) ? 'checked' : ''
+      }>${dimensions[k]}</label>`
     ).join('')
     explain()
   }
   if (row) el('source').value = row.id
+  if (current) {
+    for (const key of ['time', 'zone', 'end', 'limit', 'voice', 'caption', 'theme']) {
+      el(key).value = current[key]
+    }
+    el('captionNotes').value = current.captionNotes ?? ''
+    el('audience').value = current.audience ?? 'manual'
+    el('mode').value = current.theme ? 'theme' : 'free'
+    el('notify').checked = current.notify
+    for (const day of el('day')) day.checked = current.days.includes(Number(day.value))
+  }
   reset()
   el('source').onchange = reset
   form.onchange = explain
@@ -132,28 +198,45 @@ function editor({ rows, row, store, preference, created, settings }) {
       const data = new FormData(form)
       const theme = el('mode').value === 'theme' ? el('theme').value.trim() : ''
       if (!theme && el('mode').value === 'theme') throw Error('请描述探索主题')
-      const p = createPlan(selected(), {
-        name: el('title').value,
-        theme,
-        level: Number(el('level').value),
-        locks: data.getAll('lock'),
-        time: el('time').value,
-        zone: el('zone').value,
-        days: data.getAll('day').map(Number),
-        limit: Number(el('limit').value),
-        end: el('end').value,
-        notify: el('notify').checked,
-        voice: el('voice').value,
-        caption: el('caption').value,
-      }, preference)
-      p.id = attempt
-      if (!nextDay(p, [])) throw Error('结束日期前没有可执行的创作日，请调整时间或星期')
+      const p = createPlan(
+        selected(),
+        {
+          name: el('title').value,
+          theme,
+          level: Number(el('level').value),
+          locks: data.getAll('lock'),
+          time: el('time').value,
+          zone: el('zone').value,
+          days: data.getAll('day').map(Number),
+          limit: Number(el('limit').value),
+          end: el('end').value,
+          notify: el('notify').checked,
+          voice: el('voice').value,
+          caption: el('caption').value,
+          captionNotes: el('captionNotes').value,
+          audience: el('audience').value,
+        },
+        choice,
+        Date.now(),
+        current,
+      )
+      if (!current) p.id = attempt
+      if (!current && !nextDay(p, [])) throw Error('结束日期前没有可执行的创作日，请调整时间或星期')
+      if (p.audience !== 'manual' && current?.grant !== p.grant) {
+        if (
+          !confirm(
+            '启用 HomeStation 自动发布（' + audiences[p.audience] +
+              '）？每次新创作成功后，原图与第一条 AI 文案会直接发出，包括立即创作和重试。已发布的动态需在 HomeStation 管理。',
+          )
+        ) return
+        await os.stationReady()
+      }
       await store.save(p)
       dialog.close()
       created()
     } catch (e) {
       error.textContent = e.code === 'precondition_failed'
-        ? '该计划已创建，请关闭后刷新'
+        ? current ? '另一台设备已修改计划，请关闭后刷新再编辑。' : '该计划已创建，请关闭后刷新'
         : e.message || '保存失败'
     } finally {
       save.disabled = form.querySelector('.icon').disabled = false
@@ -164,7 +247,7 @@ function editor({ rows, row, store, preference, created, settings }) {
   dialog.scrollTop = 0
 }
 
-export function dailyUI({ os, library, preference, settings, navigate, synchronize, toast, share, copy }) {
+export function dailyUI({ os, library, preference, navigate, synchronize, toast, share, copy }) {
   const host = $('#daily')
   const store = os.remote?.daily
   const records = () =>
@@ -192,7 +275,7 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       row,
       store,
       preference,
-      settings,
+      os,
       created: () => {
         toast('已开启持续创作')
         navigate('daily')
@@ -226,10 +309,15 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       <div>${featured ? '<h2>' + esc(p.name) + '</h2>' : ''}<strong>${r.day}</strong> <span class="${
       r.error ? 'dl-error' : 'sub'
     }">${title}${noticeStatus(r) ? ' · ' + noticeStatus(r) : ''}</span>
+      ${
+      r.publication ? `<span class="dl-shared">已发至 HomeStation · ${audiences[r.config.audience]}</span>` : ''
+    }
+      ${r.publishSkipped ? '<span class="sub">发布授权已更改，未继续发布</span>' : ''}
       ${r.caption ? `<p class="dl-caption">${esc(r.caption)}</p>` : ''}
       ${r.error ? `<p class="dl-error">${esc(errorTitle(r))}</p>` : ''}
+      ${r.archiveError ? '<p class="sub">保存时未能更新图片目录，可在「我的系列」中整理历史图片。</p>' : ''}
       ${r.work && !canOpen ? '<p class="sub">作品尚未同步或已移除</p>' : ''}
-      <div class="dl-ops">${canOpen ? action('share', '分享', 'share') : ''}${
+      <div class="dl-ops">${canOpen ? action('share', r.publication ? '再次分享' : '分享', 'share') : ''}${
       r.caption ? action('copy', '复制文案', 'copy') : ''
     }
       ${hasOutput ? action('outputs', '中间结果', 'type') : ''}
@@ -262,9 +350,15 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       ended ? '已结束' : !active ? '已暂停' : outstanding ? '创作中' : '已开启'
     }</span>
       </div>
+      ${
+      p.audience && p.audience !== 'manual'
+        ? `<span class="dl-shared">HomeStation 自动发布 · ${audiences[p.audience]}</span>`
+        : ''
+    }
       ${p.reason ? `<p class="dl-error">${esc(p.reason)}</p>` : ''}
       <div class="dl-ops">
         ${canRun ? action('now', '立即创作', 'spark', 'ink') : ''}
+        ${p.status !== 'ended' ? action('edit', '编辑计划', 'edit') : ''}
         ${!ended ? action('toggle', active ? '暂停' : '恢复') : ''}
         ${!ended ? action('end', '结束') : ''}
         ${
@@ -286,6 +380,7 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
         ? '<p>不写文案</p>'
         : `<p>文案 · ${voices[p.voice][0]} · ${esc(describe(p.choices.caption))}</p>`
     }
+        ${p.caption !== 'off' && p.captionNotes ? '<p>文案要点 · ' + esc(p.captionNotes) + '</p>' : ''}
         <p>来源版本 · ${esc(p.work)}</p>
       </details>
       ${last ? runCard(last, p) : ''}
@@ -297,6 +392,45 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
         : ''
     }
     </section>`
+  }
+  let organizing = false
+  async function archive(b, series = '') {
+    if (organizing) return
+    const rows = records().filter((r) => r.picture && r.file && (!series || r.name === series))
+    if (!rows.length) return toast('请先同步系列图片，解决冲突后再整理')
+    if (
+      !confirm(
+        '将 ' + rows.length +
+          ' 张已同步原图整理到「我的文件 → Apps → Flux → assets → Pictures」？缺少的文件会重新出现，不会覆盖同名文件或调用 AI。',
+      )
+    ) return
+    const title = b.innerHTML
+    organizing = b.disabled = true
+    try {
+      b.textContent = '正在核对…'
+      const days = new Map()
+      for (const p of await store.plans()) {
+        if (series && p.name !== series) continue
+        for (const r of await store.runs(p)) days.set(r.image.id, r.day)
+      }
+      let failed = 0, count = 0
+      for (const row of rows) {
+        b.textContent = '整理中 ' + (++count) + ' / ' + rows.length
+        try {
+          await os.remote.archivePicture(row, days.get(row.id) ?? new Date(row.date).toISOString().slice(0, 10))
+        } catch (e) {
+          if (e.halt) throw e
+          failed++
+        }
+      }
+      toast(
+        '图片目录已核对 ' + (rows.length - failed) + ' 张' +
+          (failed ? '，' + failed + ' 张未完成，请同步后重试' : ''),
+      )
+    } finally {
+      organizing = b.disabled = false
+      b.innerHTML = title
+    }
   }
   function draw(runtime) {
     const open = new Set([...host.querySelectorAll('details[open]')].map((n) => n.dataset.log))
@@ -314,7 +448,10 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       cards.length
         ? `${completed.length ? `<div class="dl-gallery">${completed.join('')}</div>` : ''}
         <div class="dl-count"><h2>我的计划</h2>${cards.length} 个计划 · 今天已生成 ${completed.length} 幅</div>
-        <div class="dl-cards">${cards.map(card).join('')}</div>`
+        <div class="dl-cards">${cards.map(card).join('')}</div>
+        <div class="dl-files"><span>原图自动保存到「我的文件」<small>Apps / Flux / assets / Pictures</small></span>${
+          records().some((r) => r.picture) ? action('archive', '整理历史图片', 'gallery') : ''
+        }</div>`
         : `<section class="dl-invite paper">
           <div><span class="dl-symbol">${icon('loop')}</span><h2>每天，等一幅新画</h2>
             <p>${
@@ -379,6 +516,7 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
   }
   async function change(b) {
     const name = b.dataset.do
+    if (name === 'archive') return archive(b)
     if (name === 'new') return create()
     if (name === 'refresh') {
       await synchronize()
@@ -386,6 +524,21 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
     }
     const { p, runs } = cards.find((c) => c.p.id === b.closest('[data-plan]').dataset.plan)
     const r = runs.find((item) => item.id === b.closest('[data-run]')?.dataset.run)
+    if (name === 'edit') {
+      const row = await store.source(p)
+      return editor({
+        rows: [row],
+        row,
+        store,
+        preference,
+        os,
+        current: p,
+        created: () => {
+          toast('计划已保存，保留原有记录')
+          void refresh(true)
+        },
+      })
+    }
     if (name === 'share') return share(p.name, [r.image.id], r.caption)
     if (name === 'copy') {
       await copy(r.caption)
@@ -409,7 +562,9 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
     }
     if (name === 'now') {
       const day = today(p)
-      if (!confirm('立即生成今天的一幅作品？会调用 AI 并可能计费，占用今天的创作次数。')) return
+      const auto = p.grant ? '完成后自动发布到 HomeStation（' + audiences[p.audience] + '）。' : ''
+      if (!confirm('立即生成今天的一幅作品？会调用 AI 并可能计费，占用今天的创作次数。' + auto)) return
+      if ((await store.plan(p))?.rev.obj_id !== p.rev.obj_id) throw Error('计划已更新，请重新确认设置')
       if (atLimit(p, runs, day) || p.end && p.end < day) throw Error('已达到计划上限或结束日期')
       await store.save(newRun(p, day))
     }
@@ -451,6 +606,7 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
   }
   return {
     create,
+    archive,
     deepLink,
     enter(show) {
       active = show

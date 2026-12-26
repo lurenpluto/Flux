@@ -15,7 +15,8 @@ globalThis.fetch = async (url, init) => {
   if (/^\/(bucket|ndm|kapi\/nfs-server)\//.test(pathname + '/')) {
     const headers = new Headers(init.headers)
     let body = init.body
-    if (headers.has('authorization')) headers.set('authorization', 'Bearer ' + token)
+    const original = init.method === 'PUT' && decodeURIComponent(pathname).includes('/assets/renders/')
+    if (!original && headers.has('authorization')) headers.set('authorization', 'Bearer ' + token)
     if (pathname.startsWith('/kapi/')) {
       const request = JSON.parse(body)
       request.sys[1] = token
@@ -90,6 +91,32 @@ globalThis.fetch = async (url, init) => {
         task_id: 't-daily-image',
         images: [image],
       }
+  } else if (mode === 'publish' && pathname === '/kapi/homestation') {
+    if (method === 'portal.home') result = { viewer: { user: 'alice', terms: { version: 1 } } }
+    else if (method === 'object.register') {
+      const proof = await fetch(endpoint + '/ndm/v1/store/get_object', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer ' + Deno.env.get('FLUX_TEST_APP_SESSION'),
+        },
+        body: JSON.stringify({ obj_id: params.objId }),
+      })
+      if (!proof.ok) throw Error('script object read ' + proof.status)
+      await proof.body?.cancel()
+      const size = (await Deno.stat(new URL('../.local/script/web/scenes/canal.webp', import.meta.url))).size
+      result = { objId: params.objId, object: { mime: 'image/webp', size } }
+      calls.push('register')
+    } else if (method === 'publish.create') {
+      const { key, input } = params
+      if (
+        input.audience.kind !== 'followers' || input.zoneFeed !== false ||
+        !input.attachments[0].object.startsWith('cyfile:') ||
+        input.text !== '晚风从灯芯上走过。'
+      ) throw Error('bad post')
+      result = { key, stage: 'published', entry: 'sample-entry' }
+      calls.push('publish')
+    } else throw Error('unexpected station request')
   } else if (
     method === 'notify.send' && params.to_user === 'alice' && params.idempotency_key.startsWith('flux-') &&
     params.source.link.startsWith('https://flux.test.example/?daily=')

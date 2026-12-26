@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { bucket, buckyos } from '../dist/sdk/browser.mjs'
-import { composerLink } from '../web/station.js'
+import { composerLink, publisher } from '../web/station.js'
 
 const output = resolve('test-results')
 const desktop = resolve(process.env.FLUX_DESKTOP || '../buckyos/src/frame/desktop')
@@ -65,6 +65,7 @@ try {
   })
   const assets = bucket.userBucketId(app, user, 'assets')
   const rows = []
+  const targets = new Map()
   for (const scene of ['snow', 'canal', 'coast', 'train']) {
     const name = scene + '.webp', mime = 'image/webp'
     const bytes = await readFile('web/scenes/' + name)
@@ -80,7 +81,8 @@ try {
     assert.equal(registered.objId, obj_id)
     assert.equal(registered.object.mime, mime)
     assert.equal(registered.object.size, bytes.length)
-    rows.push({ picture: { mime }, file: { obj_id, mime } })
+    targets.set(obj_id, target.key)
+    rows.push({ picture: { mime }, file: { obj_id, mime, size: bytes.length } })
   }
   console.log('PASS 独立 NFS 和 HomeStation 确认四张 Flux 原图的对象 ID、类型与大小')
   const sdk = process.env.BUCKYOS_SDK_TOOL || '/opt/buckyos/libexec/buckyos-tool'
@@ -161,6 +163,37 @@ try {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await ready(3)
   console.log('PASS 原生 HomeStation 发布页预填且不自动发布，测试站确认后按顺序显示四图，支持横滑、打开大图、方向键和触屏切图')
+  const posts = []
+  const service = {
+    getServiceRpcClient: () => ({
+      async call(method, params) {
+        if (method === 'object.register') params = { ...params, key: targets.get(params.objId) }
+        if (method === 'publish.create') posts.push(params)
+        return await rpc.call(method, params)
+      },
+    }),
+  }
+  const remote = {
+    author: { user },
+    async verifyPicture(row) {
+      const binding = await client.get(assets, 'snow.webp')
+      assert.equal(binding.obj_id, row.file.obj_id)
+    },
+  }
+  const { publish } = publisher(service, remote, async () => {})
+  const r = { id: crypto.randomUUID(), image: { id: crypto.randomUUID() },
+    caption: '每日雪景。', timeline: [{ step: 'publish' }] }
+  const first = await publish(rows[0], r, 'friends', async () => true)
+  assert(first.entry)
+  assert.deepEqual(await publish(rows[0], r, 'friends', async () => true), first)
+  r.timeline.push({ step: 'publish' })
+  assert.deepEqual(await publish(rows[0], r, 'friends', async () => true), first)
+  assert.equal(posts.length, 2)
+  assert.equal(posts[0].input.audience.kind, 'friends')
+  assert.equal(posts[0].input.zoneFeed, false)
+  assert.equal(posts[0].input.text, r.caption)
+  assert.equal(posts[0].input.attachments[0].object, rows[0].file.obj_id)
+  console.log('PASS 独立 HomeStation 协议核对、好友可见图文、同键重发与回执查询（测试站使用暂存桶登记附件）')
 } catch (error) {
   if (page) {
     console.error(await page.locator('[data-testid=hs-strip-item] img').evaluateAll((imgs) =>

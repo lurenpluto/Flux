@@ -5,7 +5,18 @@ import { dimensions } from './catalog.js'
 import { generate } from './recipe.js'
 import { describe, stages, withSkill } from './preferences.js'
 import { breakdown, usageLabel } from './usage.js'
-import { canChangeModel, canRetry, localTime, meteredCalls, retryRun, steps, timeline } from './daily.js'
+import {
+  audiences,
+  canChangeModel,
+  canRetry,
+  localTime,
+  meteredCalls,
+  retryRun,
+  runPlan,
+  shareAudience,
+  steps,
+  timeline,
+} from './daily.js'
 
 const noticeLabel = {
   pending: '失败通知待发送',
@@ -53,6 +64,7 @@ function diagnostic(info) {
 }
 
 export function outputs(p, r, recipe) {
+  p = runPlan(p, r)
   const list = []
   const add = (label, text) => {
     if (typeof text === 'string' && text.trim()) list.push({ label, text })
@@ -75,6 +87,7 @@ export function outputs(p, r, recipe) {
     add('配方 JSON', JSON.stringify({ fields: r.fields, insight: r.insight || '' }, null, 2))
   }
   if (r.instruction) add('衍生指令', withSkill(r.instruction, p.choices.vary.skill))
+  if (r.archive) add('我的文件 · 原图路径', 'Apps/Flux/assets/' + r.archive)
   add('文案指令', r.captionInstruction)
   for (const [i, line] of (r.captions ?? (r.caption ? [r.caption] : [])).entries()) {
     add(i === 0 ? '作品文案' : '候选文案 ' + (i + 1), line)
@@ -84,7 +97,7 @@ export function outputs(p, r, recipe) {
 
 function trace(p, r, events) {
   const clock = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: p.zone,
+    timeZone: r.config?.zone ?? p.zone,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -104,6 +117,9 @@ function trace(p, r, events) {
     const item = [
       [times(e.start, e.end), model].filter(Boolean).join('\n'),
       call ? [usageLabel([call.usage]), breakdown(call.usage)].filter(Boolean).join(' · ') : '',
+      e.step === 'publish' && e.state === 'done' && r.publication
+        ? audiences[r.config.audience] + ' · 动态 ' + r.publication.entry
+        : '',
       call?.taskId ? '任务 ID ' + call.taskId : '',
       e.error,
       diagnostic(e.diagnostic),
@@ -114,7 +130,7 @@ function trace(p, r, events) {
   })
   const usages = meteredCalls(r).map((c) => c.usage)
   const summary = [
-    p.zone,
+    r.config?.zone ?? p.zone,
     r.day,
     '创建于 ' + clock.format(r.created),
     '最后更新 ' + clock.format(r.updated),
@@ -145,7 +161,9 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
   dialog.replaceChildren(body)
   const get = (s) => body.querySelector(s)
   body.innerHTML = `<div class="line modal-head">
-    <div><h2 id="daily-title">${esc(p.name)}</h2><div class="sub">${r.day} · ${esc(p.zone)}</div></div>
+    <div><h2 id="daily-title">${esc(p.name)}</h2><div class="sub">${r.day} · ${
+    esc(r.config?.zone ?? p.zone)
+  }</div></div>
     <button class="icon" aria-label="关闭">${icon('x')}</button></div>
     <div data-banner></div>
     <div class="dl-watch" hidden><span role="status"></span>
@@ -251,6 +269,10 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
     const previous = r.calls.render?.actual || r.calls.render?.selected || r.image.override
     const note = model
       ? '保留已完成的衍生结果，重新提交一张图片。仅影响本次重试，不修改计划或全局设置。'
+      : r.step === 'publish'
+      ? shareAudience(p, r)
+        ? '原图与文案已保存，沿用发布编号重试，不再调用 AI。'
+        : '自动发布已关闭或可见范围已变化。此操作仅完成记录，不再提交发布。'
       : r.step === 'notify'
       ? '只重发作品通知，不调用 AI。'
       : r.step === 'caption'
@@ -258,12 +280,16 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
       : r.image.sent
       ? '先取回已有图片，不会重新提交生图请求。'
       : '从未完成的步骤继续，保留已完成的结果。'
-    panel.innerHTML = `<p class="dl-retry-note">${note}</p>
+    const audience = shareAudience(p, r)
+    const publish = audience && !r.publication && r.step !== 'publish'
+      ? ' 完成后将自动发布到 HomeStation（' + audiences[audience] + '）。'
+      : ''
+    panel.innerHTML = `<p class="dl-retry-note">${note}${publish}</p>
       ${
       model
         ? `<div class="dl-original">
         ${previous ? '<p>上次模型 · ' + esc(previous) + '</p>' : ''}
-        <p>计划设置 · ${esc(describe(p.choices.paint))}</p></div>`
+        <p>计划设置 · ${esc(describe(runPlan(p, r).choices.paint))}</p></div>`
         : ''
     }
       ${
@@ -346,7 +372,7 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
     events = structuredClone(timeline(r))
     error = r.state === 'failed'
     stage = r.paintStage || stage
-    switchable = canChangeModel(r) && !p.choices.paint.policy.local_only
+    switchable = canChangeModel(r) && !runPlan(p, r).choices.paint.policy.local_only
     get('[data-banner]').innerHTML = error
       ? `<div class="dl-problem"><strong>${steps[r.step]}失败</strong><span data-error>${
         esc(errorTitle(r))

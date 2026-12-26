@@ -205,6 +205,27 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     if (record?.obj_id !== row.rev.obj_id) throw Error('作品版本已变化')
     await verifyBinding(row.file)
   }
+  async function archivePicture(row, day) {
+    if (!row?.picture || row.deleted || !uuid(row.id) || !/^\d{4}-\d\d-\d\d$/.test(day)) {
+      throw Error('无法识别要归档的图片')
+    }
+    await verifyPicture(row)
+    const { file } = row
+    const series = row.name.normalize('NFC').replace(/[^\p{L}\p{N}\p{M} _-]+/gu, '_').trim() || 'Flux'
+    const name = day + '_' + row.id + '.' + extensions[file.mime]
+    const key = 'Pictures/' + series + '/' + day.slice(0, 7) + '/' + name
+    let binding = await known(assets, key)
+    if (!binding) {
+      try {
+        await call('put', assets, { key, obj_id: file.obj_id, content_type: file.mime, if_none_match: '*' })
+      } catch (e) {
+        if (e.code !== 'precondition_failed') throw e
+      }
+      binding = await call('get', assets, key)
+    }
+    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('图片目录已有不同的同名文件')
+    return key
+  }
   async function verifyBinding(file) {
     validateFile(file)
     const key = fileKey(file)
@@ -371,5 +392,5 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     return counts
   }
   const daily = dailyStore({ known, call, encode, register, objects, read })
-  return { heads, read, prepare, write, audit, author, original, verifyPicture, daily }
+  return { heads, read, prepare, write, audit, author, original, verifyPicture, archivePicture, daily }
 }

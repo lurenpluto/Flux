@@ -359,6 +359,7 @@ function share(name, ids, initialCaption) {
   openShare({ os, library, name, ids, initialCaption, sync: synchronize, preference, settings })
 }
 const actions = {
+  archive: (b) => daily.archive(b, series),
   daily: (b) => daily.create(b.dataset.id),
   share: (b) => {
     const id = b.dataset.id
@@ -519,7 +520,7 @@ async function boot() {
     warn(e)
     $('[data-act="film"]').disabled = true
   }
-  daily = dailyUI({ os, library, preference, settings, navigate, synchronize, share, toast: ui.toast, copy: ui.copy })
+  daily = dailyUI({ os, library, preference, navigate, synchronize, share, toast: ui.toast, copy: ui.copy })
   $('#loading').hidden = true
   navigate(daily.deepLink ? 'daily' : 'studio')
   status()

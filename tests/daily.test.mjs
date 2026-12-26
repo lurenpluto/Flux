@@ -15,6 +15,7 @@ import {
   runKey,
   timeline,
 } from '../web/daily.js'
+import { publisher } from '../web/station.js'
 import { initial } from '../web/preferences.js'
 import { start } from '../web/recipe.js'
 import { modelError } from '../web/aicc.js'
@@ -62,19 +63,24 @@ function fixture(patch = {}) {
   let version = 1
   const daily = {
     plans: async () => [structuredClone(p)],
-    plan: async () => structuredClone(p),
+    plan: async (current) => {
+      planKey(current)
+      return structuredClone(p)
+    },
     runs: async () => structuredClone([...history.values()].sort((a, b) => b.day.localeCompare(a.day))),
     source: async () => row,
     entry: async (id) => saved.get(id),
     save: async (v) => {
-      const def = v.schema === 'flux.plan.v1'
+      const def = v.schema.startsWith('flux.plan.')
       if (def) planKey(v)
       else runKey(v)
       const prev = def ? p : history.get(v.day)
       if (prev?.rev?.version !== v.rev?.version) throw Object.assign(Error(), { code: 'precondition_failed' })
       const after = structuredClone({ ...v, rev: ref(++version) })
-      if (def) Object.assign(p, after)
-      else history.set(v.day, after)
+      if (def) {
+        for (const k of Object.keys(p)) delete p[k]
+        Object.assign(p, after)
+      } else history.set(v.day, after)
       return structuredClone(after)
     },
   }
@@ -88,6 +94,7 @@ function fixture(patch = {}) {
   const api = {
     remote: {
       daily,
+      archivePicture: async () => 'Pictures/test.webp',
       prepare: async () => ref(500),
       async write(pic, payload) {
         assert.equal(pic.parent, origin)
@@ -157,6 +164,9 @@ test('拒绝无效日期、时区、空排期、无可变项、未知文案模�
       { caption: 'share' },
       { limit: 0 },
       { limit: 500 },
+      { audience: 'all' },
+      { audience: 'friends', caption: 'off' },
+      { captionNotes: '诗'.repeat(241) },
     ]
   ) assert.throws(() => fixture(invalid))
   const { p } = fixture()
@@ -316,7 +326,7 @@ test('记录每一步的起止时间和错误，先持久化失败再通知，�
   }, { now: () => clock += 500 })
   await tick()
   const [r] = await f.daily.runs()
-  assert.equal(r.schema, 'flux.run.v2')
+  assert.equal(r.schema, 'flux.run.v3')
   assert.deepEqual(r.timeline.map((e) => e.step), ['source', 'vary', 'render'])
   assert(r.timeline.every((e) => e.end > e.start))
   assert.equal(r.timeline.at(-1).diagnostic.code, 'provider_error')
@@ -403,7 +413,7 @@ test('旧版失败记录可复制中间结果并升级重试，拒绝给未确�
   await f.tick()
   const [r] = await f.daily.runs()
   const old = structuredClone(r)
-  for (const k of ['timeline', 'negative', 'aspect', 'paintStage']) delete old[k]
+  for (const k of ['timeline', 'config', 'negative', 'aspect', 'paintStage']) delete old[k]
   old.schema = 'flux.run.v1'
   assert.equal(runKey(old), runKey(r))
   assert.equal(timeline(old).at(-1).start, undefined)
@@ -454,4 +464,161 @@ test('模型诊断只保留有限字段，去除凭据、地址与请求内容',
   ) {
     assert(!JSON.stringify(modelError({ message })).includes('secret'))
   }
+})
+
+function edit(f, changes, read = () => f.p.choices.vary) {
+  return createPlan(f.row, { ...f.p, ...changes }, read, epoch + 3600000, f.p)
+}
+
+test('同一计划修改排期不补发过去的时刻，保留并发版本和次数，禁止更换来源或编辑终止计划', async () => {
+  const f = fixture({ limit: 1 })
+  const earlier = edit(f, { time: '07:00' })
+  assert.equal(due(earlier, epoch + 3600000), undefined)
+  assert.equal(earlier.id, f.p.id)
+  assert.equal(earlier.work, f.p.work)
+  assert.deepEqual(earlier.rev, f.p.rev)
+  assert.equal(edit(f, { theme: '新题' }).since, f.p.since)
+  await f.tick()
+  const [old] = await f.daily.runs()
+  await f.daily.save(edit(f, { time: '09:00', theme: '水彩速写' }))
+  await assert.rejects(f.daily.save(earlier), { code: 'precondition_failed' })
+  await f.tick(1)
+  assert.deepEqual(await f.daily.runs(), [old])
+  assert.throws(() => edit(f, { name: '新名字' }))
+  assert.throws(() => createPlan({ ...f.row, rev: ref(8) }, f.p, initial, epoch, f.p))
+  await f.daily.save({ ...f.p, status: 'ended' })
+  assert.throws(() => edit(f, { time: '10:00' }))
+})
+
+test('新授权不适用于旧任务，队列沿用原主题、Skill 和不写文案选项', async () => {
+  const f = fixture({ caption: 'off' })
+  await f.daily.save(newRun(f.p, '2026-12-21'))
+  await f.daily.save(edit(f, { theme: '新主题', caption: 'prompt', audience: 'public' }, initial))
+  await f.tick()
+  const [done] = await f.daily.runs()
+  assert.deepEqual(f.errors, [])
+  assert.equal(done.state, 'done')
+  assert.match(done.instruction, /新的动作/)
+  assert.equal(done.config.choices.paint.skill.name, '小诗')
+  assert.equal(done.config.grant, undefined)
+  assert.deepEqual(f.calls.map((x) => x.stage), ['vary', 'image', 'notify'])
+})
+
+test('旧版计划编辑两次后重试旧记录，不使用新版的模型、Skill 或自动发布', async () => {
+  const f = fixture()
+  f.p.schema = 'flux.plan.v1'
+  delete f.p.audience
+  delete f.p.captionNotes
+  const old = newRun(f.p, '2026-12-21')
+  old.schema = 'flux.run.v2'
+  delete old.config
+  await f.daily.save({ ...old, state: 'failed' })
+  await f.daily.save(edit(f, { audience: 'public', theme: '第一次' }, initial))
+  await f.daily.save(edit(f, { theme: '第二次' }, initial))
+  await f.retry()
+  await f.tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.state, 'done')
+  assert.equal(r.config.schema, 'flux.plan.v1')
+  assert.equal(r.config.choices.paint.skill.name, '小诗')
+  assert.equal(r.config.theme, '新的动作')
+  assert(!r.publication)
+})
+
+test('文案不合法不发帖，发布失败只重试发布，通知失败不重复发布', async () => {
+  const f = fixture({ audience: 'friends', captionNotes: '以猫的口吻写' })
+  const invoke = f.api.invoke
+  let posts = 0
+  f.api.publish = async (row, r, audience, active) => {
+    assert(await active())
+    assert.equal(r.work, row.rev.obj_id)
+    assert.equal(audience, 'friends')
+    assert.equal(r.caption, '茶杯冒出一朵云。')
+    assert.match(r.captionInstruction, /以猫的口吻写/)
+    if (++posts === 1) throw Error('暂时不能发布')
+    return { key: 'flux-' + r.id, entry: 'one' }
+  }
+  f.api.invoke = async (...args) => args[2] === 'caption' ? 'invalid' : invoke(...args)
+  await f.tick()
+  assert.equal(posts, 0)
+  assert.equal((await f.daily.runs())[0].step, 'caption')
+  f.api.invoke = invoke
+  await f.retry()
+  await f.tick()
+  const [failure] = await f.daily.runs()
+  assert.equal(failure.state, 'failed')
+  assert.equal(failure.step, 'publish')
+  assert.equal(failure.timeline.at(-1).notice, 'sent')
+  await f.retry()
+  await f.tick(0, async () => {
+    throw Error('推送失败')
+  })
+  await f.retry()
+  await f.tick()
+  const [done] = await f.daily.runs()
+  assert.equal(posts, 2)
+  assert.equal(done.publication.entry, 'one')
+  assert.equal(done.state, 'done')
+  assert.equal(f.saved.size, 1)
+  assert.equal(f.calls.filter((x) => x.stage === 'caption').length, 1)
+  assert.match(f.calls.at(-1).payload.prompt.message, /发布到 HomeStation/)
+})
+
+test('发布前撤销授权再开启，不发送旧任务，整理目录失败不丢原件和文案', async () => {
+  const f = fixture({ audience: 'friends' })
+  f.api.remote.archivePicture = async () => {
+    throw Error('目录冲突')
+  }
+  let prepares = 0
+  f.api.publish = async (row, r, scope, active) => {
+    prepares++
+    await f.daily.save(edit(f, { audience: 'manual' }))
+    await f.daily.save(edit(f, { audience: 'friends' }))
+    assert(!await active())
+    return null
+  }
+  await f.tick()
+  await f.tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.state, 'done')
+  assert.equal(prepares, 1)
+  assert(r.work && r.caption && r.archiveError && r.publishSkipped)
+  assert(!r.publication)
+  assert.notEqual(r.config.grant, f.p.grant)
+})
+
+test('发布前核对本人、发布协议、原图和范围，发帖响应丢失后查询同一回执', async () => {
+  const f = fixture({ audience: 'followers' })
+  const r = newRun(f.p, '2026-12-21')
+  r.caption = '测试的图文'
+  const calls = []
+  const viewer = { user: 'other' }
+  const file = { obj_id: 'cyfile:' + 'a'.repeat(64), mime: 'image/png', size: 125 }
+  const row = { file, picture: { mime: file.mime } }
+  const rpc = {
+    async call(method, params) {
+      calls.push(method)
+      if (method === 'portal.home') return { viewer }
+      if (method === 'object.register') return { objId: file.obj_id, object: file }
+      if (method === 'publish.create') throw Error('timeout')
+      if (method === 'publish.task') return { stage: 'published', key: params.key, entry: 'once' }
+      throw Error('unexpected')
+    },
+  }
+  const { publish } = publisher({ getServiceRpcClient: () => rpc }, {
+    author: { user: 'alice' },
+    verifyPicture: async () => {},
+  }, async () => {})
+  const send = () => publish(row, r, 'followers', async () => true)
+  await assert.rejects(send(), /身份/)
+  viewer.user = 'alice'
+  await assert.rejects(send(), /协议/)
+  viewer.terms = { version: 1 }
+  await assert.rejects(() => publish(row, r, 'unknown', async () => true))
+  await assert.rejects(() => publish(row, { ...r, caption: ' ' }, 'public', async () => true))
+  assert(!calls.includes('object.register'))
+  assert.equal(await publish(row, r, 'followers', async () => false), null)
+  assert(!calls.includes('publish.create'))
+  assert.deepEqual(await send(), { key: 'flux-' + r.id, entry: 'once' })
+  assert.deepEqual(calls.slice(-3), ['object.register', 'publish.create', 'publish.task'])
 })
