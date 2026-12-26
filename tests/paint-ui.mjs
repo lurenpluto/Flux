@@ -11,7 +11,35 @@ async function mockImages({ id, ready }) {
   const [forest, city] = await Promise.all([load('forest'), load('city')])
   const source = { kind: 'named_object', obj_id: id }
   globalThis.renderCalls = []
+  globalThis.usageQueries = []
+  const metering = {
+    initial: { input_tokens: 120, output_tokens: 1380, image_output_tokens: 1300 },
+    failure: { total_tokens: 15 },
+    delayed: { total_tokens: 900 },
+    done: { total_tokens: 750 },
+  }
   globalThis.modelRpc = (method, r) => {
+    if (method === 'usage.query') {
+      globalThis.usageQueries.push(r)
+      return {
+        events: r.filters.task_ids.filter((key) => metering[key]).map((key) => ({
+          user_id: 'alice', caller_app_id: 'flux.lurenpluto.bns.did', task_id: key,
+          event_id: 'event-' + key, usage_json: metering[key],
+        })),
+      }
+    }
+    if (method === 'inference.lookup') {
+      if (r.idempotency_key !== globalThis.renderCalls[0]?.request.idempotency_key || ready) {
+        return { state: 'not_found', usage_status: 'unknown' }
+      }
+      return { state: 'running', task_id: 'initial', usage_status: 'unknown' }
+    }
+    if (method === 'helper.llm_chat') {
+      return {
+        task_id: 'polish', status: 'succeeded', usage: { total_tokens: 111 },
+        message: { content: [{ type: 'text', text: JSON.stringify({ zh: '冬夜', en: 'Winter' }) }] },
+      }
+    }
     if (method === 'models.list') {
       return {
         models: [{ api_types: ['image.txt2img'], exact_model: 'free-image@studio' }, {
@@ -33,7 +61,7 @@ async function mockImages({ id, ready }) {
       }
       if (r.task_id === 'delayed' && !ready) return { task: { ...record, phase: 'Running' } }
       if (r.task_id === 'initial' || r.task_id.startsWith('t-')) throw Error('task_not_found')
-      const output = { value: { images: [forest] } }
+      const output = { value: { images: [forest] }, usage: metering.delayed }
       return { task: { ...record, phase: 'Terminal', outcome: 'Succeeded', result: { result: { output } } } }
     }
     if (['images.generate', 'helper.text_to_image', 'image.img2img'].includes(method)) {
@@ -43,14 +71,15 @@ async function mockImages({ id, ready }) {
         return { task_id: 'old-route', status: 'failed', error: { code: 'unavailable' } }
       }
       if (!ready && log.length === 2) {
-        return { task_id: 'failure', status: 'failed', error: { code: 'provider_unavailable' } }
+        return { task_id: 'failure', status: 'failed', usage: metering.failure, error: { code: 'provider_unavailable' } }
       }
       if (!ready && log.length === 3) return { task_id: 'delayed', status: 'running' }
       const named = !ready && log.length === 1
       const result = {
         status: 'succeeded',
         route_trace: { final_model: r.exact_model || 'free-image@studio' },
-        task_id: named ? 'initial' : 'done',
+        task_id: named ? 'initial' : method === 'image.img2img' ? 'remix' : 'done',
+        usage: named ? metering.initial : method === 'image.img2img' ? { image_units: 1 } : metering.done,
         images: [named ? source : city],
       }
       if (named) {
@@ -92,6 +121,10 @@ export async function paintUI(a, b, output, scope) {
   await click('nav [data-tab=studio]')
   await click('[data-scene=snow]')
   await el('#ref').uncheck()
+  await act('polish')
+  await act('run')
+  await el('.ai-meta').filter({ hasText: '111 tokens' }).waitFor()
+  await act('apply')
   await act('paint')
   await el('#paint-name').fill('冬夜三幕')
   await click('[data-count="3"]')
@@ -107,11 +140,24 @@ export async function paintUI(a, b, output, scope) {
   await p.screenshot({ path: 'test-results/paint.png', animations: 'disabled' })
   await click('#paint-start')
   await p.waitForFunction(() => !!globalThis.releaseImage)
+  await click('#paint .ai-trace summary')
+  await el('#paint .ai-trace ol').filter({ hasText: '模型处理中' }).waitFor()
+  assert.match(await el('#paint .ai-trace').innerText(), /任务 ID · initial/)
   await click('#pause')
   await p.evaluate(() => globalThis.releaseImage())
   await el('[data-continue]').waitFor()
   assert.equal((await calls()).length, 1)
   assert.equal(await el('.view-art').count(), 1)
+  const meter = el('.paint-usage')
+  assert.match(await meter.innerText(), /1,500 tokens/)
+  assert.match(await meter.innerText(), /本次创作合计 · 1,611 tokens/)
+  assert.match(await meter.innerText(), /图片输出 1,300 tokens/)
+  assert.equal(await el('#paint .ai-trace').getAttribute('open'), '')
+  assert(await el('#paint .ai-trace ol').evaluate((ol) =>
+    ol.scrollTop > 0 && ol.scrollHeight - ol.clientHeight - ol.scrollTop < 4
+  ))
+  assert(await a.fit())
+  await p.screenshot({ path: 'test-results/paint-details.png', animations: 'disabled' })
   await click('[data-continue]')
   await el('[data-retry="1"]').waitFor({ timeout: 15000 }).catch(async (e) => {
     throw Error(await el('#paint').innerText(), { cause: e })
@@ -146,9 +192,13 @@ export async function paintUI(a, b, output, scope) {
   assert.equal((await calls()).length, 1)
   assert.equal((await calls())[0].request.exact_model, newer)
   assert.equal((await calls())[0].method, 'images.generate')
+  assert.match(await meter.innerText(), /生图合计 · 3,150 tokens/)
+  assert.match(await meter.innerText(), /本次创作合计 · 3,165 tokens/)
   await p.screenshot({ path: 'test-results/results.png' })
   await click('[data-series-view]')
   assert.equal(await el('.picture-tile').count(), 3)
+  assert.match(await el('#library .usage-panel').innerText(), /3,150 tokens/)
+  assert.equal(await el('.tile-usage').first().innerText(), '1,500 tokens')
   for (let i = 1; i <= 3; i++) {
     assert((await el('.picture-tile').nth(i - 1).innerText()).startsWith(i + ' / 3'))
   }
@@ -159,6 +209,7 @@ export async function paintUI(a, b, output, scope) {
     throw Error(await state.innerText(), { cause: e })
   })
   assert.match(await el('.art-prompt').innerText(), /第一盏灯/)
+  assert.match(await el('.art-info .usage-panel').innerText(), /输入 120 tokens · 输出 1,380 tokens/)
   await p.screenshot({ path: 'test-results/artwork.png' })
   await act('reuse')
   assert.match(await el('#prompt').innerText(), /第一盏灯/)
@@ -167,8 +218,15 @@ export async function paintUI(a, b, output, scope) {
   )
   await b.p.reload()
   await b.status('已同步')
+  await b.p.evaluate(mockImages, { ...output, ready: true })
   await b.click('[data-tab=series]')
   await b.click('[data-series="冬夜三幕"]')
+  await b.p.locator('#library .usage-panel').filter({ hasText: '3,150 tokens' }).waitFor()
+  assert.deepEqual(await b.p.evaluate(() => globalThis.usageQueries[0].filters.task_ids.sort()),
+    ['delayed', 'done', 'initial'])
+  assert.equal(await b.p.evaluate(() => globalThis.renderCalls.length), 0)
+  assert(await b.fit())
+  await b.p.screenshot({ path: 'test-results/mobile-usage.png' })
   assert.equal(await b.p.locator('.picture-tile').count(), 3)
   await b.p.locator('.picture-tile button[data-open]').filter({ hasText: '1 / 3' }).click()
   await b.p.locator('#art-state').filter({ hasText: '校验通过' }).waitFor()
@@ -192,6 +250,8 @@ export async function paintUI(a, b, output, scope) {
   await p.screenshot({ path: 'test-results/new-model.png', animations: 'disabled' })
   await acceptRetry(0)
   await el('#paint-title').filter({ hasText: '作品已保存' }).waitFor()
+  assert.match(await meter.innerText(), /token 用量未上报/)
+  assert.match(await el('.frame-usage').innerText(), /图片计量 1 张/)
   const remix = (await calls()).at(-1)
   assert.equal(remix.method, 'image.img2img')
   assert.equal(remix.request.exact_model, newer)

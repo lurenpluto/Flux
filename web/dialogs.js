@@ -1,9 +1,11 @@
 import { dimensions, formats, levels, variationDirections } from './catalog.js'
-import { applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, scope, source } from './recipe.js'
+import { applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, parseAnswer, scope, source } from './recipe.js'
 import { describe, stageFor, stages, withSkill } from './preferences.js'
 import { icon } from './icons.js'
 import { extensions, receipts } from './media.js'
-import { $, button, esc } from './view.js'
+import { $, button, callDetails, esc, showUsage } from './view.js'
+import { usageLabel } from './usage.js'
+import { readStory, still, storyBrief, storyExample, storySource, videoScript } from './story.js'
 
 const dialog = $('#popup')
 let timer
@@ -237,6 +239,7 @@ export function reopen() {
   if (!active) return
   modal('BuckyOS AI', '')
   $('#body').append(active.panel)
+  active.trace?.restoreScroll()
   dock.hidden = true
 }
 dialog.addEventListener('close', () => {
@@ -252,8 +255,66 @@ function outputPreview(next, task) {
     '</dl>'
 }
 
-export function assistant(d, os, task, accept, preference, settings) {
+function storyEditor(el, d, board, reply) {
+  el.innerHTML = `
+    <div class="board-head"><strong>${esc(board.title)}</strong><span>${board.shots.length} 镜 · ${d.aspect}</span></div>
+    <details class="board-shared"><summary>共用设定 · 角色与画风</summary>
+      ${area('continuity', '所有画面都会使用这段描述', board.continuity)}
+    </details>
+    ${board.shots.map((shot, i) => `<details class="shot">
+      <summary><b>0${i + 1}</b><span><strong>${esc(shot.title)}</strong><small>${esc(shot.image)}</small></span>${icon('down')}</summary>
+      ${area('still-' + i, '画面提示词', shot.image, 3)}
+      ${area('motion-' + i, '动作与运镜 · 只用于视频', shot.motion, 2)}
+    </details>`).join('')}
+    <div class="group">${button('copy-stills', '复制图片提示词', 'small', 'copy')}${
+      button('copy-video', '复制 8 秒视频提示词', 'small', 'video')
+    }</div>`
+  const rows = [...el.querySelectorAll('.shot')]
+  for (const row of rows) {
+    row.querySelector('textarea').oninput = (e) => row.querySelector('small').textContent = e.target.value
+  }
+  const edited = () => ({
+    title: board.title,
+    continuity: el.querySelector('#continuity').value,
+    shots: rows.map((row, i) => ({
+      title: board.shots[i].title,
+      image: row.querySelector('#still-' + i).value,
+      motion: row.querySelector('#motion-' + i).value,
+    })),
+  })
+  const read = () => readStory(edited(), rows.length)
+  el.oninput = () => {
+    $('#error').hidden = true
+    reply.value = JSON.stringify(edited(), null, 2)
+  }
+  for (const b of el.querySelectorAll('button')) {
+    b.onclick = async () => {
+      try {
+        const value = read()
+        const video = b.dataset.act === 'copy-video'
+        await copy(video ? videoScript(d, value) : value.shots.map((shot, i) =>
+          (i + 1) + ' · ' + shot.title + '\n' + still(d, value, shot)
+        ).join('\n\n'))
+        const original = b.innerHTML
+        b.textContent = '已复制'
+        b.disabled = true
+        setTimeout(() => {
+          b.innerHTML = original
+          b.disabled = false
+        }, 1500)
+      } catch (e) {
+        toast(e.message)
+      }
+    }
+  }
+  return read
+}
+
+export function assistant(d, os, task, accept, preference, settings, openBoard, seed) {
   if (active) return reopen()
+  let series = !!seed
+  const draft = { outline: seed?.outline ?? d.idea, count: seed?.count ?? 4 }
+  const options = { name: seed?.name, negative: seed?.negative }
   const titles = { analyze: source(d) ? '识图' : '拆解想法', vary: '创意衍生', polish: '润色提示词' }
   const root = document.createElement('div')
   root.className = 'ai-panel'
@@ -262,19 +323,25 @@ export function assistant(d, os, task, accept, preference, settings) {
   const job = { panel: root }
   modal('BuckyOS AI', '')
   $('#body').append(root)
-  function finish(next) {
-    if (accept(next) === false) return
+  function finish(next, usage) {
+    if (accept(next, usage) === false) return
     active = null
     close()
     toast('已应用结果，可从历史记录恢复原稿')
   }
   function draw() {
+    const story = task === 'vary' && series ? draft : null
+    const title = story ? '故事分镜' : titles[task]
+    root.classList.toggle('story-panel', !!story)
     const picture = task === 'analyze' && source(d)
     const stage = stageFor(task, picture)
     const route = stages[stage].logical
     let choice = preference(stage)
     const locks = d.locks.map((k) => dimensions[k]).join('、')
-    const description = task === 'analyze'
+    const description = story
+      ? d.aspect + ' · ' + (d.lang === 'zh' ? '中文' : 'English') + (d.ref ? ' · 生图时附参考图' : '') +
+        (locks ? ' · 保留' + locks : '')
+      : task === 'analyze'
       ? (picture ? '从参考图提取画风、构图、光色等细节。' : '把文字想法扩展成完整配方。')
       : task === 'vary'
       ? '衍生幅度 · ' + levels[d.level] + (locks ? '　保留' + locks : '　无锁定项') + '。' +
@@ -288,25 +355,36 @@ export function assistant(d, os, task, accept, preference, settings) {
     }</div>
       <div class="ai-source">
         ${source(d) ? `<img src="${source(d)}" alt="">` : ''}
-        <div><strong>${esc(d.title)}</strong><p>${esc(description)}</p></div>
+        <div><strong>${story && !source(d) ? '文字配方' : esc(d.title)}</strong><p>${esc(description)}</p></div>
       </div>
+      ${task === 'vary' ? `<div class="seg story-switch" aria-label="衍生方式">
+        <button data-variation="single" aria-pressed="${!story}">单张创意</button>
+        <button data-variation="series" aria-pressed="${!!story}">${icon('gallery')}故事系列</button>
+      </div>` : ''}
+      ${story ? `<div class="story-setup">
+        <div class="line"><label for="story-outline">故事经过</label><button class="btn small" data-example>填入示例</button></div>
+        <textarea id="story-outline" rows="4" maxlength="1000" placeholder="谁在什么地方？发生了什么变化？最后留下了什么？">${esc(story.outline)}</textarea>
+        <div class="line"><span>分镜数量</span><div class="seg" aria-label="分镜数量">${[2, 3, 4].map((n) =>
+          `<button data-shots="${n}" aria-pressed="${n === story.count}">${n} 张</button>`
+        ).join('')}</div></div>
+      </div>` : ''}
       <button class="ai-plan" data-config>${icon('settings')}<span></span><b>设置</b>${icon('next')}</button>
       <section class="ai-status">
         <div class="line"><strong class="ai-state" role="status">BuckyOS AICC</strong><span class="elapsed"></span></div>
         <div class="ai-model">${route}</div>
         <p class="ai-meta">${
       os.user
-        ? (picture ? '发送压缩参考图和任务说明' : '仅发送文字任务') + '，调用可能产生费用。'
+        ? story ? '先调用一次文字模型，可能产生费用。确认分镜后再生图。'
+        : (picture ? '发送压缩参考图和任务说明' : '仅发送文字任务') + '，调用可能产生费用。'
         : '需要登录 BuckyOS 才能使用系统模型。'
     }</p>
         <p class="ai-sample" hidden></p>
-        <details class="ai-trace" hidden><summary>调用记录</summary><ol></ol><code></code></details>
       </section>
       <p class="ai-error" role="alert" hidden></p>
       <div class="ai-output" hidden></div>
       <div class="ai-actions">${
       os.user
-        ? button('run', '开始' + titles[task], 'primary', 'spark')
+        ? button('run', story ? '生成故事分镜' : '开始' + title, 'primary', 'spark')
         : os.login
         ? button('login', '登录 BuckyOS', 'primary')
         : ''
@@ -321,7 +399,7 @@ export function assistant(d, os, task, accept, preference, settings) {
       picture ? button('download', '保存参考图', 'small', 'out') : ''
     }</div>
         ${area('reply', '返回结果（JSON）', '', 4, 40000)}
-        ${footer(button('submit', '检查结果并应用', 'ink', 'check'))}
+        ${footer(button('submit', story ? '检查并预览分镜' : '检查结果并应用', 'ink', 'check'))}
       </details>`
     const reply = get('#reply')
     const config = get('[data-config]')
@@ -333,22 +411,57 @@ export function assistant(d, os, task, accept, preference, settings) {
       if (!active) {
         get('.ai-model').textContent = choice.mode === 'model' ? '指定模型 · ' + choice.model : route
       }
-      get('#instruction').value = withSkill(handoff(d, task), choice.skill)
+      updateBrief()
+    }
+    function updateBrief() {
+      get('#instruction').value = withSkill(story ? storyBrief(d, story) : handoff(d, task), choice.skill)
+      action('brief').textContent = '复制任务说明'
+    }
+    const outline = get('#story-outline')
+    if (story) {
+      outline.oninput = () => {
+        $('#error').hidden = true
+        outline.setCustomValidity('')
+        story.outline = outline.value
+        updateBrief()
+      }
+      get('[data-example]').onclick = () => {
+        if (outline.value.trim() && !globalThis.confirm('用茶杯里的云鲸示例替换当前故事吗？')) return
+        outline.value = storyExample
+        outline.oninput()
+      }
+      for (const b of root.querySelectorAll('[data-shots]')) {
+        b.onclick = () => {
+          story.count = Number(b.dataset.shots)
+          for (const el of root.querySelectorAll('[data-shots]')) el.setAttribute('aria-pressed', String(el === b))
+          updateBrief()
+        }
+      }
     }
     showChoice()
     config.onclick = () => settings(stage, showChoice)
-    const stageButtons = root.querySelectorAll('[data-step]')
+    const stageButtons = root.querySelectorAll('[data-step], [data-variation]')
     for (const b of stageButtons) {
       b.onclick = () => {
-        if (b.dataset.step === task) return
+        if (b.getAttribute('aria-pressed') === 'true') return
         if (reply.value.trim() && !globalThis.confirm('切换阶段会清空未应用的结果，继续吗？')) return
         active = null
-        task = b.dataset.step
+        if (b.dataset.step) task = b.dataset.step
+        else series = b.dataset.variation === 'series'
         $('#error').hidden = true
         draw()
       }
     }
+    function checkOutline() {
+      if (story && !story.outline.trim()) {
+        outline.focus()
+        outline.setCustomValidity('先写下故事经过，或填入示例')
+        outline.reportValidity()
+        throw Error(outline.validationMessage)
+      }
+    }
     on('brief', async () => {
+      checkOutline()
       await copy(get('#instruction').value)
       action('brief').textContent = '已复制'
     })
@@ -356,16 +469,18 @@ export function assistant(d, os, task, accept, preference, settings) {
     if (os.login) on('login', () => os.login())
     on('submit', () => {
       $('#error').hidden = true
-      finish(applyAnswer(d, reply.value, task))
+      if (story) {
+        checkOutline()
+        review(readStory(parseAnswer(reply.value), story.count))
+      } else finish(applyAnswer(d, reply.value, task))
     })
-    if (!os.user) return
     const controls = get('.ai-actions')
     const status = get('.ai-status')
     const state = get('.ai-state')
     const elapsed = get('.elapsed')
     const model = get('.ai-model')
     const info = get('.ai-meta')
-    const trace = get('.ai-trace')
+    let trace
     const preview = get('.ai-output')
     const failure = get('.ai-error')
     const sample = get('.ai-sample')
@@ -375,51 +490,78 @@ export function assistant(d, os, task, accept, preference, settings) {
       active = null
       close()
     }
+    function review(board) {
+      active = job
+      get('.ai-source').hidden = true
+      get('.story-switch').hidden = true
+      get('.story-setup').hidden = true
+      config.hidden = true
+      failure.hidden = true
+      advanced.open = false
+      state.textContent = '分镜已就绪 · 点开每镜可修改'
+      if (!data.query) {
+        model.textContent = '外部模型'
+        info.textContent = '可复制整组提示词或继续生图'
+      }
+      dock.classList.add('ready')
+      dock.querySelector('span').textContent = '故事分镜 · 已就绪'
+      preview.hidden = false
+      const read = storyEditor(preview, d, board, reply)
+      controls.innerHTML = button('discard', '重写故事') +
+        button('apply', '下一步 · 确认生图', 'primary', 'next')
+      action('discard').onclick = () => {
+        if (!globalThis.confirm('返回修改故事会清空当前分镜，继续吗？')) return
+        active = null
+        $('#error').hidden = true
+        draw()
+      }
+      action('apply').onclick = () => {
+        try {
+          $('#error').hidden = true
+          const source = storySource(d, story.outline)
+          openBoard(source, { board: read(), options, submitted: discard }, data.query ? data.usage ?? {} : null)
+        } catch (e) {
+          toast(e.message)
+        }
+      }
+      if (dialog.open && root.isConnected) dialog.scrollTop = 0
+    }
+    if (!os.user) return
     async function run(resume = false) {
+      try {
+        checkOutline()
+      } catch (e) {
+        toast(e.message)
+        return
+      }
       if (!resume && reply.value.trim() && !globalThis.confirm('本次调用将替换未应用的结果，继续吗？')) return
       active = job
       config.disabled = true
       const start = Date.now()
       if (!resume) {
         data = {}
-        trace.querySelector('ol').replaceChildren()
-        trace.querySelector('code').textContent = ''
+        trace?.el.remove()
+        trace = callDetails()
+        job.trace = trace
+        status.append(trace.el)
       }
       $('#error').hidden = true
       for (const el of [sample, preview, failure, advanced]) el.hidden = true
       advanced.open = false
-      trace.hidden = false
       status.classList.add('processing')
       for (const b of stageButtons) b.disabled = true
+      for (const b of root.querySelectorAll('.story-setup button, .story-setup textarea')) b.disabled = true
       controls.innerHTML = button('minimize', '收起，后台等待', '', 'down')
       action('minimize').onclick = close
       dock.classList.remove('ready')
       const seconds = () => Math.floor((Date.now() - start) / 1000)
       const tick = () => {
         elapsed.textContent = seconds() + ' 秒'
-        dock.querySelector('span').textContent = titles[task] + ' · ' + state.textContent + ' · ' +
+        dock.querySelector('span').textContent = title + ' · ' + state.textContent + ' · ' +
           elapsed.textContent
       }
-      const log = (text) => {
-        const li = document.createElement('li')
-        li.textContent = seconds() + 's · ' + text
-        trace.querySelector('ol').append(li)
-      }
       function report(patch) {
-        if (patch.image) log('JPEG · ' + patch.image)
-        if (patch.selected) {
-          log(
-            (choice.mode === 'model' ? '指定模型 · ' : '预选模型 · ') + patch.selected +
-              (patch.provider ? ' · ' + patch.provider : ''),
-          )
-        }
-        if (patch.actual) log('实际模型 · ' + patch.actual)
-        if (patch.usage?.input_tokens != null && patch.usage?.output_tokens != null) {
-          log('输入 ' + patch.usage.input_tokens + ' tokens · 输出 ' + patch.usage.output_tokens + ' tokens')
-        }
-        if (patch.routeUnavailable) log('未能预览路由，等待 AICC 回报')
-        if (patch.phase && patch.phase !== data.phase) log(patch.phase)
-        if (patch.trackingUnavailable) log('无法读取实时任务状态，继续等待响应')
+        trace.report(patch)
         Object.assign(data, patch)
         state.textContent = data.phase
         model.textContent = data.actual
@@ -427,10 +569,8 @@ export function assistant(d, os, task, accept, preference, settings) {
           : data.selected
           ? (choice.mode === 'model' ? '指定模型 · ' : '预选模型 · ') + data.selected
           : route + ' · 由 AICC 选择模型'
-        if (patch.taskId) trace.querySelector('code').textContent = '任务 ID · ' + patch.taskId
-        const usage = data.usage
-        const tokens = usage?.total_tokens ?? ((usage?.input_tokens ?? 0) + (usage?.output_tokens ?? 0))
-        info.textContent = [route, data.image, tokens ? tokens + ' tokens' : ''].filter(Boolean).join(' · ')
+        const usage = (data.usage || data.ended && data.query) ? usageLabel([data.usage]) : ''
+        info.textContent = [route, data.image, usage].filter(Boolean).join(' · ')
         if (!data.ended) {
           info.textContent += data.trackingUnavailable
             ? ' · 暂无实时任务状态，等待完整响应'
@@ -442,26 +582,29 @@ export function assistant(d, os, task, accept, preference, settings) {
         }
         tick()
       }
-      if (!resume) log(describe(choice) + (choice.group ? ' · v' + choice.group.version : ''))
+      if (!resume) trace.report({ step: title + ' · ' + describe(choice) +
+        (choice.group ? ' · v' + choice.group.version : '') })
       report({ phase: resume ? '读取已有任务' : '准备调用', ended: false })
       const timer = setInterval(tick, 1000)
       let raw = ''
       try {
-        raw = resume ? await os.resume(data.taskId, report) : await os.run(d, task, report, choice)
+        raw = resume ? await os.resume(data.taskId, report, data.query) : await os.run(d, task, report, choice, story)
         reply.value = raw
-        const next = applyAnswer(d, raw, task)
+        const next = story ? readStory(parseAnswer(raw), story.count) : applyAnswer(d, raw, task)
         report({ phase: '结果已就绪', ended: true })
+        if (story) return review(next)
         preview.innerHTML = outputPreview(next, task)
         preview.hidden = false
         dock.classList.add('ready')
         controls.innerHTML = button('discard', '放弃结果') +
           button('apply', task === 'polish' ? '应用润色' : '应用配方', 'primary', 'check')
-        action('apply').onclick = () => finish(next)
+        action('apply').onclick = () => finish(next, data.usage ?? {})
       } catch (e) {
         const canResume = !raw && data.taskId && !e.terminal
         report({ phase: raw ? '输出需要调整' : canResume ? '等待中断' : '调用未完成', ended: true })
         failure.hidden = false
         failure.textContent = String(e.message || '请检查登录和 AI 配置').slice(0, 240)
+        trace.report({ error: failure.textContent })
         if (raw) {
           failure.textContent += '。可在下方修正返回结果后直接应用。'
           advanced.open = true
@@ -474,7 +617,10 @@ export function assistant(d, os, task, accept, preference, settings) {
         if (canResume) action('resume').onclick = () => run(true)
         else action('run').onclick = () => run()
       } finally {
-        action('discard').onclick = discard
+        if (!story || preview.hidden) action('discard').onclick = discard
+        for (const b of root.querySelectorAll('.story-setup button, .story-setup textarea')) {
+          b.disabled = !!action('resume')
+        }
         clearInterval(timer)
         tick()
         sample.hidden = true
@@ -685,6 +831,7 @@ export function pickup(os, painter) {
 
 export function artwork(row, os, apply) {
   const p = row.picture
+  const video = row.recipe.edits[scope({ ...row.recipe, format: 'video' })]
   const name = row.name + (p.total > 1 ? ' · ' + p.index + ' / ' + p.total : '')
   modal(
     name,
@@ -697,6 +844,7 @@ export function artwork(row, os, apply) {
       row.recipe.ref ? '参考图生图' : '文字生图'
     }</p>
         <p id="art-state" role="status">正在读取原图…</p>
+        <section class="usage-panel" hidden></section>
         <dl class="ai-fields">
           <dt>模型</dt><dd>${esc(p.actual || (p.selected ? '预选 · ' + p.selected : '未收到实际模型名'))}</dd>
           ${p.skill ? `<dt>Skill</dt><dd>${esc(p.skill)}</dd>` : ''}
@@ -704,6 +852,8 @@ export function artwork(row, os, apply) {
         </dl>
         <div class="line"><strong>生成提示词</strong>${button('copy-used', '复制', 'small', 'copy')}</div>
         <p class="art-prompt">${esc(p.prompt)}</p>
+        ${video ? `<details class="shot-video"><summary>短视频提示词 · 8 秒</summary>
+          <p>${esc(video)}</p>${button('copy-motion', '复制视频提示词', 'small', 'copy')}</details>` : ''}
         ${p.negative ? `<details><summary>负面提示词</summary><p>${esc(p.negative)}</p></details>` : ''}
         <details><summary>创作配方</summary><dl class="ai-fields">
           ${
@@ -727,6 +877,7 @@ export function artwork(row, os, apply) {
     }`,
   )
   dialog.className = 'art-dialog'
+  showUsage($('.art-info .usage-panel'), os.usage, [row])
   const img = $('.art-view img'), state = $('#art-state'), save = $('[data-act="original"]')
   let url
   const release = () => {
@@ -753,6 +904,10 @@ export function artwork(row, os, apply) {
     }
   }
   load()
+  if (video) on('copy-motion', async () => {
+    await copy(video)
+    $('[data-act="copy-motion"]').textContent = '已复制'
+  })
   on('copy-used', async () => {
     await copy(p.prompt)
     $('[data-act="copy-used"]').textContent = '已复制'

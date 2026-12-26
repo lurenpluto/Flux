@@ -167,10 +167,12 @@ export async function probe() {
     const [file, marker] of [
       ['', 'Flux · 灵感画室'],
       ['app.js', 'showPicture'],
-      ['aicc.js', 'helperLlmChat'],
+      ['aicc.js', 'lookupInference'],
+      ['usage.js', 'queryUsage'],
       ['settings.js', 'openSettings'],
       ['paint.js', 'paint-start'],
       ['batch.js', 'prepareFrame'],
+      ['story.js', 'storyBrief'],
       ['media.js', 'flux.receipts.v1'],
       ['preferences.js', 'image.txt2img'],
       ['objects.js', 'flux.picture.v1'],

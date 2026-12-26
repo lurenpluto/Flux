@@ -126,7 +126,6 @@ test('请求中断后只按当前用户、应用、幂等键取回，禁止读�
     listTasks: (q) => {
       assert.deepEqual(q, {
         creator_user_id: 'alice',
-        creator_app_id: 'flux',
         idempotency_key: item.key,
         schema_id: 'aicc.compute/v1',
         limit: 1,

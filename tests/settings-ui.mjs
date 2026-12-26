@@ -59,6 +59,9 @@ function fixture(fields) {
           : 'writer@studio',
       }
     }
+    if (method === 'inference.lookup') {
+      return { state: 'succeeded', task_id: 'write-task', usage_status: 'reported', usage: { total_tokens: 324 } }
+    }
     if (method === 'helper.llm_chat' || method === 'chat.completions.create') {
       return {
         status: 'succeeded',
@@ -130,7 +133,11 @@ export async function settingsUI(a, b) {
   await click('#settings [data-dismiss]')
   await act('run')
   await el('.ai-output').waitFor()
-  let event = (await logs()).at(-1)
+  const lookup = (await logs()).at(-1)
+  let event = (await logs()).at(-2)
+  assert.equal(lookup.method, 'inference.lookup')
+  assert.deepEqual(lookup.request, { method: event.method, idempotency_key: event.request.idempotency_key })
+  assert.match(await el('.ai-meta').innerText(), /324 tokens/)
   assert.equal(event.method, 'chat.completions.create')
   assert.equal(event.request.exact_model, high)
   assert.equal(event.request.web_search, false)
@@ -142,7 +149,7 @@ export async function settingsUI(a, b) {
   await click('[data-step=vary]')
   await act('run')
   await el('.ai-output').waitFor()
-  event = (await logs()).at(-1)
+  event = (await logs()).at(-2)
   assert.equal(event.method, 'helper.llm_chat')
   assert.equal(event.request.route_group, 'studio-writing')
   assert.equal(event.request.logical_model, 'llm.write')

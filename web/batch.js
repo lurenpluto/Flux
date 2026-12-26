@@ -1,5 +1,6 @@
 import { generate, restore, scope, source } from './recipe.js'
 import { validateChoice } from './preferences.js'
+import { readStory, shotRecipe, still } from './story.js'
 
 export const paintStage = (d) => d.ref ? 'remix' : 'render'
 export function frameNotes(d, n) {
@@ -33,21 +34,27 @@ export function paintPrompt(d, base, note, skill) {
   const prompt = skill ? positive + '\n' + skill.text : positive
   return { positive, prompt }
 }
-export function plan(d, { name, base, notes, choice, parent, negative }) {
+export function framePrompts(d, base, notes, skill, board) {
+  return board
+    ? board.shots.map((shot) => paintPrompt(d, still(d, board, shot), '', skill))
+    : notes.map((note) => paintPrompt(d, base, note, skill))
+}
+
+export function plan(d, { name, base, notes, choice, parent, negative, board }) {
   const recipe = structuredClone(restore(d))
   validateChoice(choice)
   if (!name.trim() || name.trim().length > 48) throw Error('请输入 1 到 48 字的系列名称')
-  if (recipe.format !== 'image' || !base.trim() || recipe.ref && !source(recipe)) {
+  if (recipe.format !== 'image' || !board && !base?.trim() || recipe.ref && !source(recipe)) {
     throw Error('请确认图片配方、参考图和提示词')
   }
-  if (!Array.isArray(notes) || notes.length < 1 || notes.length > 4) throw Error('每次可生成 1 到 4 张图片')
-  const items = notes.map((note) => {
-    const { positive, prompt } = paintPrompt(recipe, base, note, choice.skill)
+  if (board) board = readStory(board, board.shots?.length)
+  else if (!Array.isArray(notes) || notes.length < 1 || notes.length > 4) throw Error('每次可生成 1 到 4 张图片')
+  const items = framePrompts(recipe, base, notes, choice.skill, board).map(({ positive, prompt }) => {
     if (positive.length > 12000) throw Error('每张提示词含分镜限 12000 字符，请精简后重试')
     return { id: crypto.randomUUID(), key: crypto.randomUUID(), positive, prompt, sent: false, done: false }
   })
   return {
-    schema: 2,
+    ...(board ? { schema: 3, board } : { schema: 2 }),
     id: crypto.randomUUID(),
     name: name.trim(),
     recipe,
@@ -59,9 +66,16 @@ export function plan(d, { name, base, notes, choice, parent, negative }) {
 }
 
 export function restoreBatch(batch) {
-  if (![1, 2].includes(batch.schema)) throw Error('无法读取本机生图任务，请更新 Flux')
+  if (![1, 2, 3].includes(batch.schema)) throw Error('无法读取本机生图任务，请更新 Flux')
   validateChoice(batch.choice)
   for (const item of batch.items) if (item.choice) validateChoice(item.choice)
+  if (batch.schema === 3) {
+    const board = readStory(batch.board, batch.items.length)
+    if (batch.items.some((item, i) => item.positive !== still(batch.recipe, board, board.shots[i]))) {
+      throw Error('本机分镜与生图任务不匹配')
+    }
+    return { ...batch, board }
+  }
   return { ...batch, schema: 2 }
 }
 
@@ -73,7 +87,9 @@ export function prepareFrame(batch, item, choice) {
 }
 
 export function artwork(batch, item, result) {
-  const { recipe, choice, name, parent, items } = batch
+  const { choice, name, parent, items, board } = batch
+  const index = items.indexOf(item)
+  const recipe = board ? shotRecipe(batch.recipe, board, index) : batch.recipe
   const { original, cover, width, height } = result
   return {
     id: item.id,
@@ -86,7 +102,7 @@ export function artwork(batch, item, result) {
     original,
     picture: {
       batch: batch.id,
-      index: items.indexOf(item) + 1,
+      index: index + 1,
       total: items.length,
       width,
       height,

@@ -283,6 +283,59 @@ try {
     await fit()
     await act('close')
   }
+  await act('paint')
+  await click('[data-count="2"]')
+  await click('[data-plan-story]')
+  assert.equal(await el('[data-shots="2"]').getAttribute('aria-pressed'), 'true')
+  await act('brief')
+  assert.match(await el('#error').innerText(), /先写下故事经过/)
+  await click('[data-example]')
+  assert.match(await el('#story-outline').inputValue(), /云鲸/)
+  await act('brief')
+  assert.match(await clip(), /恰好 2 个/)
+  assert.match(await clip(), /平衡海岸线/)
+  await fit()
+  const story = {
+    title: '雪夜里的奇遇', continuity: '深蓝夜空，暖黄橱窗，一只红围巾小猫。',
+    shots: [
+      { title: '雪夜 <img>', image: '远景，雪地里只有一排猫爪印。', motion: '沿脚印推近。' },
+      { title: '相遇', image: '近景，小猫仰头看着橱窗里的蛋糕。', motion: '小猫用鼻尖碰了碰玻璃。' },
+    ],
+  }
+  await el('#reply').fill(JSON.stringify({ ...story, shots: story.shots.slice(0, 1) }))
+  await act('submit')
+  assert.match(await el('#error').innerText(), /正好有 2 镜/)
+  assert.equal(await el('.shot').count(), 0)
+  await el('#reply').fill(JSON.stringify(story))
+  await act('submit')
+  assert.equal(await el('.shot').count(), 2)
+  assert.equal(await el('.shot img').count(), 0)
+  await fit()
+  await act('copy-stills')
+  const prompts = await clip()
+  assert.match(prompts, /雪地里只有一排猫爪印/)
+  assert.equal(prompts.match(/深蓝夜空/g).length, 2)
+  assert.doesNotMatch(prompts, /沿脚印推近|云鲸/)
+  await p.setViewportSize({ width: 390, height: 850 })
+  await p.screenshot({ path: 'test-results/story-mobile.png' })
+  await act('apply')
+  assert.equal(await el('#paint-start').isDisabled(), true)
+  await fit()
+  await el('#paint-name').fill('小猫的旅行')
+  await el('#paint-avoid').check()
+  await click('[data-back-story]')
+  await act('apply')
+  assert.equal(await el('#paint-name').inputValue(), '小猫的旅行')
+  assert.equal(await el('#paint-avoid').isChecked(), true)
+  await click('[data-back-story]')
+  await click('.shot summary')
+  await el('#still-0').fill(story.shots[1].image)
+  await act('apply')
+  assert.match(await el('#error').innerText(), /重复/)
+  assert.equal(await el('#paint').isVisible(), false)
+  p.once('dialog', (d) => d.accept())
+  await act('discard')
+  await act('close')
   await click('[data-tab=series]')
   await click('[data-series]')
   await act('remove')
@@ -317,7 +370,7 @@ try {
   assert(stale, '旧标签页不能覆盖新的草稿')
   assert.deepEqual(errors, [])
   console.log(
-    'Flux UI passed · studio, media, transfer, photo, series, history, clipboard, SDK, Skill, settings, nine widths',
+    'Flux UI passed · studio, media, transfer, photo, storyboard, series, history, clipboard, SDK, Skill, settings, nine widths',
   )
 } finally {
   await browser.close()

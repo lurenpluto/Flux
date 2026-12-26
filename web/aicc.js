@@ -1,6 +1,13 @@
 import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
+import { imageUsage, tokens } from './usage.js'
 
 const phases = {
+  submitted: '已提交给 AICC',
+  queued: '等待调度',
+  running: '模型处理中',
+  succeeded: '正在接收结果',
+  failed: '接收失败回执',
+  cancelled: '任务已取消',
   Promised: '等待调度',
   Accepted: '任务已接收',
   Running: '模型处理中',
@@ -50,7 +57,7 @@ function detail(response) {
   return {
     ...(trace?.final_model ? { actual: trace.final_model, fallback: !!trace.fallback } : {}),
     ...(response.task_id ? { taskId: response.task_id } : {}),
-    ...(response.usage ? { usage: response.usage } : {}),
+    ...(response.usage ? { usage: tokens(response.usage) } : {}),
   }
 }
 function textResult(response, report) {
@@ -67,6 +74,32 @@ function textResult(response, report) {
 }
 
 export function aicc(os, app, user, check) {
+  const usage = imageUsage(os, app, user, check, timed)
+  async function lookup(request) {
+    const client = os.getAiccClient()
+    if (!request || !client.lookupInference) return
+    await check()
+    const status = await timed(client.lookupInference(request), 2500)
+    await check()
+    if (status.state !== 'not_found' && status.task_id) return status
+  }
+  async function receipt(response, request, report) {
+    const data = detail(response)
+    if (data.usage?.total_tokens == null && request && os.getAiccClient().lookupInference) {
+      report({ ...data, phase: '核对 AICC 用量' })
+      try {
+        const status = await lookup(request)
+        if (status && (!data.taskId || data.taskId === status.task_id)) {
+          data.taskId = status.task_id
+          if (status.usage_status === 'reported') data.usage = tokens({ ...status.usage, ...data.usage })
+        }
+      } catch (e) {
+        if (e.halt) throw e
+        report({ usageUnavailable: true })
+      }
+    }
+    return data
+  }
   async function readTask(id) {
     await check()
     const record = await timed(os.getTaskManagerClient().getTask(id), 10000)
@@ -94,9 +127,11 @@ export function aicc(os, app, user, check) {
     }
     throw Error('任务仍在运行，可继续查看，无需再次提交。')
   }
-  async function resume(id, report) {
+  async function resume(id, report, request) {
     const result = await taskOutput(id, report, 180000)
-    return textResult({ ...result?.value, usage: result?.usage, status: 'succeeded', task_id: id }, report)
+    const response = { ...result?.value, usage: result?.usage ?? result?.value?.usage, status: 'succeeded', task_id: id }
+    const data = await receipt(response, request, report)
+    return textResult({ ...response, usage: data.usage }, report)
   }
   async function catalog(stage, mode) {
     await check()
@@ -158,7 +193,6 @@ export function aicc(os, app, user, check) {
     const page = await timed(
       os.getTaskManagerClient().listTasks({
         creator_user_id: user,
-        creator_app_id: app,
         idempotency_key: key,
         schema_id: 'aicc.compute/v1',
         limit: 1,
@@ -168,24 +202,49 @@ export function aicc(os, app, user, check) {
     await check()
     return page.tasks?.[0]?.task_id
   }
-  function track(key, report) {
+  function track(request, report) {
+    const key = request.idempotency_key
     let timer, finished = false, taskId
+    let live = !!os.getAiccClient().lookupInference
+    let tasks = !!os.getTaskManagerClient
     async function observe() {
       if (finished) return
-      try {
-        taskId ??= await findTask(key)
-        if (taskId && !finished) {
-          const record = await readTask(taskId)
-          if (finished || record.idempotency_key !== key) return
-          report(taskUpdate(record))
-          if (record.phase === 'Terminal') return
+      if (live) {
+        try {
+          const status = await lookup(request)
+          if (finished) return
+          if (status) {
+            taskId = status.task_id
+            report({
+              taskId, phase: phases[status.state],
+              ...(status.usage_status === 'reported' ? { usage: tokens(status.usage) } : {}),
+            })
+            if (['succeeded', 'failed', 'cancelled'].includes(status.state)) return
+          }
+        } catch (e) {
+          if (finished || e.halt) return
+          live = false
         }
-        if (!finished) timer = setTimeout(observe, 1800)
-      } catch {
-        if (!finished) report({ trackingUnavailable: true })
       }
+      if (tasks && (!live || request.method.includes('chat'))) {
+        try {
+          taskId ??= await findTask(key)
+          if (taskId && !finished) {
+            const record = await readTask(taskId)
+            if (finished || record.idempotency_key !== key) return
+            report(taskUpdate(record))
+            if (record.phase === 'Terminal') return
+          }
+        } catch (e) {
+          if (finished || e.halt) return
+          tasks = false
+        }
+      }
+      if (finished) return
+      if (live || tasks) timer = setTimeout(observe, 2000)
+      else report({ trackingUnavailable: true })
     }
-    if (os.getTaskManagerClient) timer = setTimeout(observe, 1200)
+    if (live || tasks) timer = setTimeout(observe, 1200)
     return () => {
       finished = true
       clearTimeout(timer)
@@ -209,7 +268,9 @@ export function aicc(os, app, user, check) {
       selected,
       provider,
     })
-    const stopTracking = track(key, report)
+    const query = { method: choice.mode === 'model' ? 'chat.completions.create' : 'helper.llm_chat', idempotency_key: key }
+    report({ query })
+    const stopTracking = track(query, report)
     let response
     try {
       response = await timed(
@@ -222,9 +283,10 @@ export function aicc(os, app, user, check) {
     await check()
     if (response.status === 'running' && response.task_id) {
       report({ ...detail(response), phase: '跟踪后台任务' })
-      return resume(response.task_id, report)
+      return resume(response.task_id, report, query)
     }
-    return textResult(response, report)
+    const data = await receipt(response, query, report)
+    return textResult({ ...response, task_id: data.taskId, usage: data.usage }, report)
   }
   function outputAddress(output, id) {
     return output?.artifacts?.find((a) => a.resource?.obj_id === id)?.metadata?.bucket_ref ??
@@ -240,10 +302,21 @@ export function aicc(os, app, user, check) {
       await check()
       return item.output
     }
-    const stage = input.ref ? 'remix' : 'render'
+    const stage = input.ref || input.remix ? 'remix' : 'render'
+    const query = {
+      method: stage === 'remix' ? 'image.img2img' : choice.mode === 'model' ? 'images.generate' : 'helper.text_to_image',
+      idempotency_key: item.key,
+    }
+    async function account(response) {
+      const data = await receipt(response, query, report)
+      const picture = { id: item.id, taskId: data.taskId || item.taskId }
+      usage.remember(picture, data.usage)
+      report({ ...data, phase: '已收到模型回执' })
+      return data
+    }
     let response, issue = '', info = {}
     if (!item.sent) {
-      const { routing, selected } = await prepare(stage, choice, report, stage === 'remix')
+      const { routing, selected, provider } = await prepare(stage, choice, report, stage === 'remix')
       const params = {
         prompt: item.prompt,
         ...(input.negative ? { negative_prompt: input.negative } : {}),
@@ -257,9 +330,9 @@ export function aicc(os, app, user, check) {
         : { ...params, ...routing, n: 1 }
       await check()
       await checkpoint({ sent: true, selected: selected || null })
-      report({ phase: '正在生成图片', selected })
+      report({ phase: '正在生成图片', selected, provider })
       await check()
-      const stopTracking = track(item.key, report)
+      const stopTracking = track(query, report)
       try {
         response = await timed(
           stage === 'remix'
@@ -281,8 +354,8 @@ export function aicc(os, app, user, check) {
       }
       await check()
       if (response) {
-        const receipt = detail(response)
-        info = { taskId: receipt.taskId || null, actual: receipt.actual || null }
+        const data = response.status === 'running' ? detail(response) : await account(response)
+        info = { taskId: data.taskId || null, actual: data.actual || null }
         if (response.status !== 'succeeded') await checkpoint(info)
         if (response.status === 'failed') {
           throw Object.assign(Error('生成失败（' + (response.error?.code || 'AICC') + '）'), {
@@ -293,7 +366,10 @@ export function aicc(os, app, user, check) {
     }
     if (!response || response.status === 'running') {
       if (!item.taskId) {
-        const id = await findTask(item.key)
+        const status = await lookup(query).catch((e) => {
+          if (e.halt) throw e
+        })
+        const id = status?.task_id ?? await findTask(item.key)
         if (!id || (await readTask(id)).idempotency_key !== item.key) {
           throw Error(issue + '尚未确认任务状态，请稍后取回，或先检查任务中心。')
         }
@@ -306,8 +382,13 @@ export function aicc(os, app, user, check) {
         throw e
       })
       if (!output) throw Error('任务结果暂时不可用，请稍后取回。')
-      response = { ...output.value, artifacts: output.artifacts, status: 'succeeded' }
-      if (response.route_trace?.final_model) info.actual = response.route_trace.final_model
+      response = {
+        ...output.value, task_id: item.taskId, status: 'succeeded',
+        artifacts: output.artifacts ?? output.value?.artifacts,
+        usage: output.usage ?? output.value?.usage,
+      }
+      const data = await account(response)
+      if (data.actual) info.actual = data.actual
     }
     if (response.status !== 'succeeded') throw Error('AICC 未返回有效的图片状态')
     const artifacts = response.artifacts || []
@@ -334,6 +415,7 @@ export function aicc(os, app, user, check) {
     resume,
     picture,
     pictureAddress,
+    usage,
     catalog,
     preview: (stage, choice) => prepare(stage, choice, undefined, true),
   }

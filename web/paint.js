@@ -1,9 +1,10 @@
 import { copy } from './dialogs.js'
 import { icon } from './icons.js'
-import { $, esc, pressed } from './view.js'
+import { $, callDetails, esc, pressed } from './view.js'
+import { breakdown, usageLabel } from './usage.js'
 import { generate, source } from './recipe.js'
 import { describe, stages } from './preferences.js'
-import { frameNotes, paintPrompt, paintStage, plan, prepareFrame, restoreBatch, runFrame } from './batch.js'
+import { frameNotes, framePrompts, paintStage, plan, prepareFrame, restoreBatch, runFrame } from './batch.js'
 
 export async function renderer(context) {
   const { os, db, library, settings, preference, viewSeries, showWork } = context
@@ -17,6 +18,7 @@ export async function renderer(context) {
     phase = '',
     error = '',
     start = 0
+  let trace, preparation = [], retries = []
   const done = () => batch.items.filter((i) => i.done).length
   const complete = () => done() === batch.items.length
   const queued = () => batch.items.filter((i) => !i.done && !i.sent && !i.error)
@@ -52,26 +54,41 @@ export async function renderer(context) {
     updateDock()
   }
   updateDock()
-  function open(recipe, parent, name) {
+  function open(recipe, parent, name, applied = [], story) {
+    if (story && batch) throw Error('已有生图任务，请收起分镜并先完成或结束上一组。')
     warn()
-    if (batch) progress()
-    else compose(recipe, parent, name)
+    if (batch) {
+      if (!trace) {
+        trace = callDetails()
+        trace.report({ step: '已恢复本机进度 · ' + done() + ' 张已保存' })
+        const restored = trace
+        os.usage.load(batch.items).catch(() => restored.report({ usageUnavailable: true })).finally(updateUsage)
+      }
+      progress()
+    } else {
+      preparation = applied
+      retries = []
+      trace = null
+      compose(recipe, parent, name, story)
+    }
     dialog.showModal()
+    trace?.restoreScroll()
     updateDock()
   }
 
-  function compose(d, parent, name) {
+  function compose(d, parent, name, story) {
+    const board = story?.board
     const stage = paintStage(d)
     const image = source(d)
-    let count = 1, choice = preference(stage)
+    let count = board?.shots.length ?? 1, choice = preference(stage)
     const series = [
       ...new Set((library?.records || []).filter((r) => r.kind === 'series').map((r) => r.name)),
     ]
-    title.textContent = '生成图片'
+    title.textContent = board ? '确认生成故事系列' : '生成图片'
     body.innerHTML = `
       <div class="paint-source">
         ${image ? `<img src="${image}" alt="">` : icon('type')}
-        <div><strong>${esc(d.title)}</strong><p>${d.aspect} · ${d.lang === 'zh' ? '中文' : 'English'} · ${
+        <div><strong>${esc(board?.title || d.title)}</strong><p>${d.aspect} · ${d.lang === 'zh' ? '中文' : 'English'} · ${
       d.ref ? '将附上参考图' : '仅发送文字'
     }</p></div>
       </div>
@@ -81,16 +98,21 @@ export async function renderer(context) {
         <datalist id="paint-names">${
       series.map((s) => `<option value="${esc(s)}"></option>`).join('')
     }</datalist></label>
+        ${board ? `<button class="btn" data-back-story>返回修改分镜</button>` : `
         <div class="paint-count">生成数量<div class="seg">${
       [1, 2, 3, 4].map((n) => `<button data-count="${n}">${n === 1 ? '单张' : n + ' 张'}</button>`).join('')
-    }</div></div>
+    }</div></div>`}
       </div>
+      ${board ? `<p>每张使用独立提示词，并随作品保存整段 8 秒视频提示词。</p><ol class="board-list">${board.shots.map((shot, i) =>
+        `<li><b>0${i + 1}</b><div><strong>${esc(shot.title)}</strong><p>${esc(shot.image)}</p></div></li>`
+      ).join('')}</ol>` : `
       <label class="stack">画面提示词<textarea id="paint-text" rows="4" maxlength="12000"></textarea></label>
       <section id="sequence" hidden>
         <div class="line"><strong>系列变化</strong>
-          <select id="story-mode" aria-label="系列变化"><option value="story">连续分镜</option><option value="same">同一提示词</option></select></div>
+          <select id="story-mode" aria-label="系列变化"><option value="story">基础分镜</option><option value="same">同一提示词</option></select></div>
+        <button class="btn small" data-plan-story>${icon('spark')}用 AI 编排故事分镜</button>
         <div class="frame-notes"></div>
-      </section>
+      </section>`}
       <label class="switch"><input type="checkbox" id="paint-avoid">附加负面提示词</label>
       <p class="skill-disclosure" hidden>Skill 正文会随完整提示词一同保存到作品，并同步到个人 OOD。</p>
       <details class="paint-preview"><summary>查看每张提交的完整提示词</summary><div></div><button class="btn small" data-copy-prompts>复制全部提示词</button></details>`
@@ -104,7 +126,12 @@ export async function renderer(context) {
     const fields = get('.frame-notes')
     const names = get('#paint-name')
     names.value = (name || d.title).slice(0, 48)
-    base.value = generate(d)
+    if (board) {
+      get('[data-back-story]').onclick = () => dialog.close()
+      avoid.checked = !!story.options.negative
+      names.oninput = () => story.options.name = names.value
+      avoid.onchange = () => story.options.negative = avoid.checked
+    } else base.value = generate(d)
     const allPrompts = get('.paint-preview div')
     const copyPrompts = get('[data-copy-prompts]')
     copyPrompts.onclick = async () => {
@@ -116,14 +143,14 @@ export async function renderer(context) {
       }
     }
     const notes = () =>
-      count === 1
+      board || count === 1
         ? ['']
         : mode.value === 'same'
         ? Array(count).fill('')
         : [...fields.querySelectorAll('textarea')].map((i) => i.value)
     const preview = () => {
-      const text = notes().map((note, i) =>
-        `${i + 1} / ${count}\n${paintPrompt(d, base.value, note, choice.skill).prompt}`
+      const text = framePrompts(d, base?.value, notes(), choice.skill, board).map(({ prompt }, i) =>
+        `${i + 1} / ${count}\n${prompt}`
       )
       if (avoid.checked) text.push('负面提示词\n' + generate(d, 'negative'))
       allPrompts.textContent = text.join('\n\n')
@@ -139,12 +166,12 @@ export async function renderer(context) {
     const drafts = new Map()
     const arrange = () => {
       warn()
-      get('#sequence').hidden = count === 1
+      if (!board) get('#sequence').hidden = count === 1
       for (const el of dialog.querySelectorAll('[data-count]')) {
         pressed(el, Number(el.dataset.count) === count)
       }
-      if (mode.value === 'same') fields.innerHTML = '<p>每张独立生成，使用相同的配方与提示词。</p>'
-      else {
+      if (mode?.value === 'same') fields.innerHTML = '<p>每张独立生成，使用相同的配方与提示词。</p>'
+      else if (mode) {
         fields.innerHTML = frameNotes(d, count).map((note, i) =>
           `<label><span>0${i + 1}</span><textarea rows="2" aria-label="分镜 ${i + 1}" maxlength="500">${
             esc(drafts.get(i) ?? note)
@@ -168,7 +195,19 @@ export async function renderer(context) {
         arrange()
       }
     }
-    mode.onchange = arrange
+    if (mode) {
+      mode.onchange = arrange
+      get('[data-plan-story]').onclick = () => {
+        if (!$('#aiDock').hidden) return warn('已有 AI 创作结果或任务，请先处理后再规划分镜。')
+        if (drafts.size && !globalThis.confirm('改用 AI 编排将替换本次手写的分镜说明，继续吗？')) return
+        const outline = base.value !== generate(d) ? base.value : d.idea
+        if (outline.length > 1000) return warn('请把故事经过精简到 1000 字以内。')
+        dialog.close()
+        context.planStory({
+          count, outline, negative: avoid.checked, name: names.value === d.title.slice(0, 48) ? '' : names.value,
+        })
+      }
+    }
     body.oninput = preview
     changeChoice()
     arrange()
@@ -186,12 +225,15 @@ export async function renderer(context) {
         }
         batch = plan(d, {
           name: names.value,
-          base: base.value,
+          base: base?.value,
+          board,
           notes: notes(),
           choice,
           parent,
           negative: avoid.checked,
         })
+        story?.submitted()
+        trace = callDetails()
         body.oninput = null
         body.scrollTop = 0
         error = ''
@@ -210,6 +252,30 @@ export async function renderer(context) {
       : item.selected
       ? '预选 · ' + item.selected
       : ''
+  function updateUsage() {
+    const summary = get('.paint-usage')
+    if (!summary || !batch) return
+    const sent = batch.items.filter((item) => item.sent)
+    const pending = busy && current?.sent && !os.usage.read(current)
+    const reported = pending ? sent.filter((item) => item !== current) : sent
+    const total = reported.length ? os.usage.summary(reported) : pending ? '等待用量回报' : '等待提交'
+    summary.querySelector('strong').textContent = (complete() ? '生图合计' : '已提交 ' + sent.length + ' 张') +
+      ' · ' + total + (pending && reported.length ? ' · 1 张处理中' : '')
+    const extra = []
+    if (preparation.length) extra.push('本页已应用的配方与提示词 · ' + usageLabel(preparation))
+    if (retries.length) extra.push('已替换的生图请求 · ' + usageLabel(retries))
+    if (reported.length && extra.length) {
+      extra.push((pending ? '当前小计' : '本次创作合计') + ' · ' + os.usage.summary(reported, [...preparation, ...retries]))
+    }
+    summary.querySelector('small').textContent = extra.join('　')
+    for (const node of dialog.querySelectorAll('[data-meter]')) {
+      const item = batch.items[Number(node.dataset.meter)]
+      const usage = os.usage.read(item)
+      node.textContent = item.sent
+        ? item === current && !usage ? '用量待回报' : [usageLabel([usage]), breakdown(usage)].filter(Boolean).join(' · ')
+        : ''
+    }
+  }
   function progress() {
     title.textContent = busy ? (taking ? '正在取回' : '正在生成') : complete() ? '作品已保存' : '生图任务'
     const count = batch.items.length
@@ -230,6 +296,7 @@ export async function renderer(context) {
         : ''
     }
       <progress max="${count}" value="${done()}"></progress>
+      <section class="paint-usage"><strong></strong><small></small></section>
       <div class="paint-grid" data-total="${count}">${
       batch.items.map((item, i) => {
         const saved = row(item)
@@ -256,7 +323,9 @@ export async function renderer(context) {
           <div><div class="line"><b>0${i + 1}</b><span ${active ? 'id="live-phase"' : ''}>${
           esc(state)
         }</span></div>
+            ${batch.board ? `<strong class="shot-title">${esc(batch.board.shots[i].title)}</strong>` : ''}
             <small>${esc(modelInfo(item))}</small>
+            <div class="frame-usage" data-meter="${i}"></div>
             ${
           item.taskId ? `<details><summary>任务 ID</summary><code>${esc(item.taskId)}</code></details>` : ''
         }
@@ -277,6 +346,9 @@ export async function renderer(context) {
         </article>`
       }).join('')
     }</div>`
+    get('.paint-usage').append(trace.el)
+    updateUsage()
+    trace.restoreScroll()
     footer.innerHTML = busy
       ? `<p id="paint-time" role="status"></p><div class="group">
       ${
@@ -318,6 +390,10 @@ export async function renderer(context) {
               '\n会再次调用模型，可能再次收费。只找回原图请取消并选择取回结果。确认重新生成吗？',
           )
         ) return
+        if (item.sent) {
+          retries.push(os.usage.read(item))
+          if (!item.taskId) os.usage.clear(item)
+        }
         Object.assign(item, {
           key: crypto.randomUUID(),
           sent: false,
@@ -336,6 +412,7 @@ export async function renderer(context) {
       if (pause) {
         pause.onclick = () => {
           stop = true
+          trace.report({ phase: '已请求本张完成后暂停' })
           pause.disabled = true
           pause.textContent = '本张后暂停'
         }
@@ -388,8 +465,14 @@ export async function renderer(context) {
         delete item.error
         start = Date.now()
         phase = item.sent ? '正在取回' : '正在准备'
+        trace.report({
+          step: '第 ' + (batch.items.indexOf(item) + 1) + ' 张 · ' + (taking ? '取回已有结果' : describe(item.choice)),
+          phase, taskId: item.taskId,
+        })
         progress()
         await runFrame(batch, item, context, (patch) => {
+          trace.report(patch)
+          updateUsage()
           if (patch.phase) phase = patch.phase
           const el = get('#live-phase')
           if (el) {
@@ -397,14 +480,18 @@ export async function renderer(context) {
             el.closest('article').querySelector('small').textContent = modelInfo(item)
           }
         })
+        trace.report({ phase: item.done ? '本张已保存' : '本张未完成', error: item.error })
         if (!item.done) break
       }
       if (complete()) await db.keepRender(null)
     } catch (e) {
       error = e.message || '无法保存进度'
+      trace.report({ error })
     } finally {
       clearInterval(timer)
       busy = false
+      if (complete()) trace.report({ phase: '生图合计 · ' + os.usage.summary(batch.items) })
+      else if (stop) trace.report({ phase: '后续图片已暂停' })
       current = null
       progress()
     }

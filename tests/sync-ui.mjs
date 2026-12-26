@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { serve } from '../scripts/serve.mjs'
 import { paintUI } from './paint-ui.mjs'
+import { storyUI } from './story-ui.mjs'
 import { settingsUI } from './settings-ui.mjs'
 import { start } from '../web/recipe.js'
 
@@ -290,6 +291,7 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
     console.log('PASS AICC SDK 路由与任务回报、最小化、预览、应用、失败重试与异常结果回填')
     await settingsUI(a, b)
     await paintUI(a, b, output, scope)
+    await storyUI(a, b)
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

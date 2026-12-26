@@ -20,6 +20,12 @@ const modalOpen = () => popup.open || settingsDialog.open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
+const preparation = new WeakMap()
+function inherit(next, from = d, usage) {
+  const chain = preparation.get(from) ?? []
+  preparation.set(next, usage ? [...chain, usage] : chain)
+  return next
+}
 const warn = (e) => ui.toast(e?.message || '操作失败，请重试')
 const timestamp = () => Date.now()
 let latest = 0
@@ -66,7 +72,7 @@ function refresh(row) {
   }
   if (tab === 'history' || tab === 'series') {
     if (series && !records.some((r) => r.kind === 'series' && r.name === series)) series = ''
-    showLibrary(tab, records, series, filter, os.user)
+    showLibrary(tab, records, series, filter, os.user, os.usage)
   } else if (tab === 'studio') showPrompt(d, negative, !!historyRow()?.star)
 }
 function schedule(delay = 550) {
@@ -187,7 +193,7 @@ function navigate(name, group = '') {
   }
   $('#studio').hidden = name !== 'studio'
   $('#library').hidden = name === 'studio'
-  if (name !== 'studio') showLibrary(tab, records, series, filter, os.user)
+  if (name !== 'studio') showLibrary(tab, records, series, filter, os.user, os.usage)
   else render()
   globalThis.scrollTo(0, 0)
 }
@@ -216,7 +222,7 @@ function travel(stack, opposite) {
   update(last.d, false, false, last.snapshot, last.parent)
 }
 function tweak(patch) {
-  d = { ...d, ...patch }
+  d = inherit({ ...d, ...patch })
   snapshot = ''
   draft()
   render()
@@ -262,7 +268,7 @@ function toggleStar(row) {
     draft()
     showPrompt(d, negative, row.star)
     ui.toast(row.star ? '已收藏到历史记录' : '已取消收藏')
-  } else showLibrary(tab, records, series, filter, os.user)
+  } else showLibrary(tab, records, series, filter, os.user, os.usage)
 }
 async function save(name) {
   if (!db) throw Error('浏览器存储不可用，请先导出创作包')
@@ -308,22 +314,29 @@ function settings(stage = 'vision', after) {
     schedule(0)
   })
 }
-function modalTask(task) {
+function modalTask(task, seed) {
   const original = d, origin = parent
   ui.assistant(
     d,
     os,
     task,
-    (next) => {
+    (next, usage) => {
       if (
         original !== d &&
         !globalThis.confirm('创作台已更新。要将这次 AI 结果作为新版本打开吗？当前配方可从历史中恢复。')
       ) return false
-      update(next, true, true, '', origin)
+      update(inherit(next, original, usage), true, true, '', origin)
       return true
     },
     preference,
     settings,
+    (recipe, story, usage) => {
+      if (!painter) throw Error('生图面板不可用，请先复制分镜提示词')
+      const applied = preparation.get(original) ?? []
+      painter.open(recipe, origin, story.options.name || story.board.title,
+        usage ? [...applied, usage] : applied, story)
+    },
+    seed,
   )
 }
 function showWork(r) {
@@ -333,7 +346,8 @@ function showWork(r) {
   })
 }
 const actions = {
-  paint: () => painter.open(d, parent, parent && records.find((r) => r.rev?.obj_id === parent)?.name),
+  paint: () => painter.open(d, parent, parent && records.find((r) => r.rev?.obj_id === parent)?.name,
+    preparation.get(d)),
   settings: () => settings(),
   studio: () => navigate('studio'),
   gallery: () => navigate('gallery'),
@@ -347,7 +361,7 @@ const actions = {
   account: syncDialog,
   object: (b) => ui.objectDetails(byId(b.dataset.id)),
   save: () => ui.saveSeries(d, records, os.user, save),
-  roll: (b) => update(vary(d, b.dataset.key)),
+  roll: (b) => update(inherit(vary(d, b.dataset.key))),
   lock: (b) => {
     const k = b.dataset.key
     const locks = d.locks.includes(k) ? d.locks.filter((v) => v !== k) : [...d.locks, k]
@@ -358,7 +372,7 @@ const actions = {
   alternate: (b) => modalTask(b.dataset.task),
   polish: () => modalTask('polish'),
   reopen: () => ui.reopen(),
-  edit: () => ui.editPrompt(d, (n) => update(n)),
+  edit: () => ui.editPrompt(d, (n) => update(inherit(n))),
   copy: async () => {
     await ui.copy($('#prompt').textContent)
     if (!historyRow()) {
@@ -374,7 +388,7 @@ const actions = {
     ui.remove(r, os.user, () => {
       drop(r.id)
       if (series && !records.some((t) => t.kind === 'series' && t.name === series)) series = ''
-      showLibrary(tab, records, series, filter, os.user)
+      showLibrary(tab, records, series, filter, os.user, os.usage)
     })
   },
   export: () => ui.exportWork(d),
@@ -396,7 +410,7 @@ async function handle(b) {
   const { act, tab: next, field, format, level, lang, scene, color, open, series: name } = b.dataset
   if (next) navigate(next)
   else if (scene) choose(scenes.find((s) => s.id === scene))
-  else if (field) ui.field(d, field, (n) => update(n))
+  else if (field) ui.field(d, field, (n) => update(inherit(n)))
   else if (format) tweak({ format })
   else if (level) tweak({ level: Number(level) })
   else if (lang) {
@@ -458,6 +472,7 @@ async function boot() {
       preference,
       settings,
       showWork,
+      planStory: (seed) => modalTask('vary', seed),
       viewSeries: (name) => navigate('series', name),
       refresh: () => {
         refresh()
@@ -490,7 +505,7 @@ async function boot() {
   $('#ref').onchange = (e) => {
     if (!e.target.checked && needsScene(d)) {
       e.target.checked = true
-      ui.field(d, 'scene', (next) => update({ ...next, ref: needsScene(next) }))
+      ui.field(d, 'scene', (next) => update(inherit({ ...next, ref: needsScene(next) })))
       ui.toast('独立使用需要一段具体的场景描述，也可先用 AI 识图。')
       return
     }

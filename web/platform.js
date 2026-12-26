@@ -1,5 +1,6 @@
 import { readOutput } from './media.js'
 import { aicc, timed } from './aicc.js'
+import { storyBrief } from './story.js'
 import { initial, parseSkill, stageFor, withSkill } from './preferences.js'
 import { aspects, pair } from './catalog.js'
 import { fromImage, handoff, source } from './recipe.js'
@@ -29,6 +30,7 @@ export function services(os, bucket, user, ndn) {
   return {
     user,
     resume: ai.resume,
+    usage: ai.usage,
     catalog: ai.catalog,
     preview: ai.preview,
     pickup: (objectId) =>
@@ -39,19 +41,26 @@ export function services(os, bucket, user, ndn) {
       if (d.ref && !item.sent) {
         report({ phase: '准备参考图' })
         const image = await imageData(source(d), 1440)
+        report({ image: image.width + ' × ' + image.height + ' · ' + Math.ceil(image.data.length * 0.75 / 1024) + ' KB' })
         ref = { kind: 'base64', mime: 'image/jpeg', data_base64: image.data }
       }
       const result = await ai.picture(
         item,
         item.choice ?? batch.choice,
-        { ref, aspect: d.aspect, negative: batch.negative },
+        { ref, remix: d.ref, aspect: d.aspect, negative: batch.negative },
         report,
         async (patch) => {
           Object.assign(item, patch)
           await save()
         },
       )
-      report({ phase: '读取生成原图' })
+      if (item.taskId && ai.usage.read(item)?.total_tokens == null) {
+        await ai.usage.load([item]).catch((e) => {
+          if (e.halt) throw e
+          report({ usageUnavailable: true })
+        })
+      }
+      report({ phase: '读取生成原图', usage: ai.usage.read(item) })
       const load = () => readOutput(os, bucket, APP, user, check, result)
       const blob = await load().catch(async (e) => {
         if (
@@ -68,6 +77,7 @@ export function services(os, bucket, user, ndn) {
         return load()
       })
       await check()
+      report({ phase: '校验原图并生成缩略图' })
       const bitmap = await createImageBitmap(blob).catch(() => {
         throw Error('无法解码模型生成的图片')
       })
@@ -143,10 +153,11 @@ export function services(os, bucket, user, ndn) {
       } while (marker)
       return failure
     },
-    async run(d, task, report = () => {}, choice = initial()) {
+    async run(d, task, report = () => {}, choice = initial(), story) {
       const picture = task === 'analyze' && source(d)
-      report({ phase: picture ? '处理参考图' : '整理配方' })
-      const content = [{ type: 'text', text: withSkill(handoff(d, task), choice.skill) }]
+      report({ phase: story ? '规划 ' + story.count + ' 镜故事' : picture ? '处理参考图' : '整理配方' })
+      const instruction = story ? storyBrief(d, story) : handoff(d, task)
+      const content = [{ type: 'text', text: withSkill(instruction, choice.skill) }]
       if (picture) {
         const { data, width, height } = await imageData(picture, 1024)
         report({ image: width + ' × ' + height + ' · ' + Math.ceil(data.length * 0.75 / 1024) + ' KB' })

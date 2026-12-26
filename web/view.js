@@ -1,3 +1,4 @@
+import { breakdown, usageLabel } from './usage.js'
 import { icon } from './icons.js'
 import { dimensions, formats, levels, scenes, variationDirections } from './catalog.js'
 import { generate, label, missingEnglish, needsScene, scope, source, visible } from './recipe.js'
@@ -13,6 +14,62 @@ export const small = (action, title, glyph, attrs = '') =>
   `<button class="icon" data-act="${action}" aria-label="${esc(title)}" title="${esc(title)}" ${attrs}>${
     icon(glyph)
   }</button>`
+export function callDetails() {
+  const el = document.createElement('details')
+  el.className = 'ai-trace'
+  el.innerHTML = '<summary>调用详情</summary><ol role="log" aria-label="AI 调用进度" tabindex="0"></ol>'
+  const list = el.querySelector('ol')
+  const start = Date.now()
+  let last = {}, offset
+  list.onscroll = () => {
+    if (list.clientHeight) {
+      offset = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? undefined : list.scrollTop
+    }
+  }
+  function restoreScroll() {
+    list.scrollTop = offset ?? list.scrollHeight
+  }
+  function log(text, kind = '') {
+    const row = document.createElement('li')
+    const time = document.createElement('time')
+    time.textContent = Math.floor((Date.now() - start) / 1000) + 's'
+    row.className = kind
+    row.append(time, document.createTextNode(text))
+    list.append(row)
+    if (list.childElementCount > 120) list.firstChild.remove()
+    if (offset == null) restoreScroll()
+  }
+  el.ontoggle = () => {
+    if (el.open) restoreScroll()
+  }
+  function report(patch) {
+    if (patch.step) {
+      last = {}
+      log(patch.step, 'step')
+    }
+    if (patch.image) log('JPEG · ' + patch.image)
+    if (patch.selected && patch.selected !== last.selected) {
+      log('预选模型 · ' + patch.selected + (patch.provider ? ' · ' + patch.provider : ''))
+    }
+    if (patch.routeUnavailable) log('未能预览路由，等待 AICC 回报')
+    if (patch.trackingUnavailable) log('实时进度暂不可用，继续等待回执')
+    if (patch.usageUnavailable && !last.usageUnavailable) log('用量补查暂不可用')
+    if (patch.phase && patch.phase !== last.phase) log(patch.phase)
+    if (patch.actual && patch.actual !== last.actual) {
+      log('实际模型 · ' + patch.actual + (patch.fallback ? '（已切换）' : ''))
+    }
+    if (patch.taskId && patch.taskId !== last.taskId) log('任务 ID · ' + patch.taskId, 'task')
+    if (patch.usage) {
+      const line = [usageLabel([patch.usage]), breakdown(patch.usage)].filter(Boolean).join(' · ')
+      if (last.line !== line) log(line, 'meter')
+      last.line = line
+    }
+    if (patch.error) log(patch.error, 'failed')
+    Object.assign(last, patch)
+  }
+  return { el, report, restoreScroll }
+}
+
 function summary(text, k) {
   if (k === 'light' && text.startsWith('配色 #') && text.includes('，')) return text.split('，')[1]
   const known = scenes.some((s) => s.fields[k].zh === text)
@@ -147,13 +204,13 @@ export function showPrompt(d, negative, favorite) {
   $('[data-act="star"]').title = favorite ? '取消收藏' : '收藏当前版本'
 }
 
-function tile(d, action, heading, caption, foot = '', cover = '') {
+function tile(d, action, heading, caption, foot = '', cover = '', metered = false) {
   const src = cover || source(d)
   return `<article class="tile paper${cover ? ' picture-tile' : ''}">
     <button ${action}>${
     src ? `<img loading="lazy" src="${src}" alt="">` : `<div class="letter">${icon('type')}</div>`
   }
-      <div class="details"><h3>${esc(heading)}</h3><p>${esc(caption)}</p></div>
+      <div class="details"><h3>${esc(heading)}</h3><p>${esc(caption)}</p>${metered ? '<span class="tile-usage"></span>' : ''}</div>
     </button>${foot}
   </article>`
 }
@@ -166,7 +223,49 @@ function grouped(rows, key) {
   }
   return [...groups.values()]
 }
-export function showLibrary(tab, records, series, filter, user) {
+export function showUsage(panel, meter, rows, series = false) {
+  if (!meter || !rows.length) return
+  const items = rows.map((r) => ({ id: r.id, taskId: r.picture.taskId }))
+  const title = series ? '系列生图 · ' + items.length + ' 张' : '本张生图'
+  panel.hidden = false
+  panel.innerHTML = '<div><strong></strong><small></small></div><button class="btn small">刷新用量</button>'
+  const refresh = panel.querySelector('button')
+  const note = panel.querySelector('small')
+  function render(message) {
+    const pending = refresh.disabled ? '正在查询…' : '暂时无法查询'
+    const label = (list) => message && list.every((item) => !meter.read(item)) ? pending : meter.summary(list)
+    panel.querySelector('strong').textContent = title + ' · ' + label(items)
+    note.textContent = message || (series ? '按已保存作品的生图任务去重，配方和润色单独计量。' :
+      breakdown(meter.read(items[0])) || (items[0].taskId ? '详情以 AICC 回报为准' : '没有任务 ID，无法补查'))
+    if (series) {
+      const tiles = panel.parentElement.querySelectorAll('.tile-usage')
+      const byId = new Map(items.map((item) => [item.id, item]))
+      for (const tile of tiles) {
+        const item = byId.get(tile.closest('[data-open]').dataset.open)
+        tile.textContent = label([item])
+      }
+    }
+  }
+  async function load(force) {
+    refresh.disabled = true
+    render('正在核对 AICC 用量…')
+    try {
+      await meter.load(items, force)
+      if (panel.isConnected) render()
+    } catch {
+      refresh.disabled = false
+      if (panel.isConnected) render('暂时无法查询 AICC 用量，稍后可重试。')
+    } finally {
+      refresh.disabled = false
+    }
+  }
+  refresh.onclick = () => load(true)
+  refresh.hidden = !items.some((item) => item.taskId)
+  if (items.some((item) => item.taskId && !meter.read(item))) load(false)
+  else render()
+}
+
+export function showLibrary(tab, records, series, filter, user, meter) {
   const gallery = tab === 'gallery'
   const saved = tab === 'series'
   const actions = gallery
@@ -179,7 +278,7 @@ export function showLibrary(tab, records, series, filter, user) {
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>
     </div>`
   const title = gallery ? '灵感库' : saved ? series || '我的系列' : '历史记录'
-  let items = ''
+  let items = '', pictures = []
   if (gallery) {
     items = scenes.map((s) =>
       tile(
@@ -195,6 +294,7 @@ export function showLibrary(tab, records, series, filter, user) {
         ? r.kind === 'series' && (!series || r.name === series)
         : r.kind === 'history' && (!filter || r.star)
     )
+    if (saved && series) pictures = rows.filter((row) => row.picture)
     if (saved && !series) {
       items = grouped(rows, (r) => r.name).map((list) =>
         tile(
@@ -217,7 +317,10 @@ export function showLibrary(tab, records, series, filter, user) {
         tile(
           r.recipe,
           `data-open="${r.id}"`,
-          (r.picture?.total > 1 ? r.picture.index + ' / ' + r.picture.total + ' · ' : '') + label(r.recipe),
+          r.picture?.total > 1
+            ? r.picture.index + ' / ' + r.picture.total + ' · ' +
+              (r.recipe.edits[scope({ ...r.recipe, format: 'video' })] ? r.recipe.title : label(r.recipe))
+            : label(r.recipe),
           (r.picture
             ? r.picture.width + ' × ' + r.picture.height
             : formats[r.recipe.format] + '配方 · ' + r.recipe.aspect) + ' · ' + time(r.date),
@@ -241,6 +344,7 @@ export function showLibrary(tab, records, series, filter, user) {
           ${small('remove', user ? '从所有设备移除' : '移除本机记录', 'bin', `data-id="${r.id}"`)}
         </div></div>`,
           r.cover,
+          !!r.picture,
         )
       ).join('')
     }
@@ -254,9 +358,11 @@ export function showLibrary(tab, records, series, filter, user) {
     `<div class="line lib-head"><div class="group">${
       saved && series ? small('back', '所有系列', 'back') : ''
     }<h1>${esc(title)}</h1></div><div class="group">${actions}</div></div>` +
+    (pictures.length ? '<section class="usage-panel" hidden></section>' : '') +
     (items
       ? `<div class="cards">${items}</div>`
       : `<section class="blank paper">${icon(saved ? 'book' : 'history')}<p>${blank}</p>${
         button('studio', '去创作', 'ink')
       }</section>`)
+  if (pictures.length) showUsage($('#library .usage-panel'), meter, pictures, true)
 }

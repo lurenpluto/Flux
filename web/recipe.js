@@ -328,14 +328,17 @@ export function handoff(d, task) {
     (analyze ? (d.colors.length ? '\n参考配色 ' + d.colors.join(' ') : '') : '\n当前配方\n' + fields)
 }
 
-export function applyAnswer(d, raw, task) {
+export function parseAnswer(raw) {
   const answer = raw.trim().replace(/^\x60{3}(?:json)?/i, '').replace(/\x60{3}$/, '')
-  let parsed
   try {
-    parsed = JSON.parse(answer)
+    return JSON.parse(answer)
   } catch {
     throw Error('未读到正确的 JSON，请按任务说明返回完整结果')
   }
+}
+
+export function applyAnswer(d, raw, task) {
+  const parsed = parseAnswer(raw)
   if (task === 'polish') {
     if (!plain(parsed?.zh, 12000) || !plain(parsed?.en, 12000)) throw Error('需要完整的 zh 和 en 提示词')
     return { ...d, edits: { ...d.edits, [scope(d, 'zh')]: parsed.zh, [scope(d, 'en')]: parsed.en } }
