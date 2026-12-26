@@ -1,5 +1,6 @@
 import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
 import { imageUsage, tokens } from './usage.js'
+import { noVideoModels, supportsVideo } from './video.js'
 
 const phases = {
   submitted: '已提交给 AICC',
@@ -143,7 +144,7 @@ export function aicc(os, app, user, check) {
     await check()
     return mode === 'group' ? groupsFor(data, stage) : modelsFor(data, stage)
   }
-  async function prepare(stage, choice, report = () => {}, preview = false) {
+  async function prepare(stage, choice, report = () => {}, preview = false, need) {
     const routing = routeOptions(stage, choice)
     const logical = stages[stage].logical
     const manual = choice.mode === 'model'
@@ -154,6 +155,7 @@ export function aicc(os, app, user, check) {
       if (manual) {
         const selected = list.flatMap((item) => item.variants).find((v) => v.id === choice.model)
         if (!selected) throw Error('指定模型不可用或不支持此操作，请在 AI 设置中重新选择')
+        if (need) supportsVideo(selected.video, need)
         return { routing, selected: selected.id, stream: selected.stream }
       }
       const item = list.find((item) => sameGroup(item.group, choice.group))
@@ -161,6 +163,7 @@ export function aicc(os, app, user, check) {
       expected = item.configured
     }
     await check()
+    if (need) routing.requirements.video = need
     const required = preview || choice.mode === 'group' || !!routing.policy
     let route
     try {
@@ -172,7 +175,34 @@ export function aicc(os, app, user, check) {
         required ? 10000 : 1500,
       )
       if (!route?.selected_exact_model) throw Error()
-    } catch {
+    } catch (e) {
+      if (stage === 'video') {
+        if (e.halt) throw e
+        const reason = [e.code, e.message, e.data?.code, e.data?.message].join(' ')
+        if (/no connected model serves video\.generate/i.test(reason)) {
+          throw Error('AI 中心的「视频生成」用途尚未接入模型。请接入视频 Provider，或在视频设置中指定可用模型。')
+        }
+        if (/permission_denied|not_permitted|forbidden|unauthorized/i.test(reason)) {
+          throw Error('当前账号无法使用视频模型，请检查 BuckyOS 登录状态和 AI 中心权限。')
+        }
+        if (/no_candidate_model|unsupported|no matching|capability|no eligible/i.test(reason)) {
+          const list = await catalog('video', 'model').catch((error) => {
+            if (error.halt) throw error
+          })
+          if (list && !list.length) throw Error(noVideoModels)
+          const variants = list?.flatMap((item) => item.variants)
+          if (need && variants?.every((v) => {
+            try {
+              supportsVideo(v.video, need)
+              return false
+            } catch {
+              return true
+            }
+          })) throw Error('已接入视频模型，但没有模型满足本次分镜与输出要求。请查看可用模型的参考图、时长和画幅限制。')
+          throw Error('视频用途或当前策略没有匹配的模型。请在视频设置中检查路由，或指定模型。')
+        }
+        throw Error('视频路由预检失败，暂时无法确认模型可用性。请检查 AI 中心连接后重试，尚未提交生成任务。')
+      }
       if (required) throw Error('路由预检失败，请检查 AI 中心的模型权限、用途和策略后重试')
       report({ routeUnavailable: true })
     }
@@ -297,14 +327,16 @@ export function aicc(os, app, user, check) {
     const output = record.result?.result?.output ?? record.result?.output
     return outputAddress(output, id) ?? outputAddress(output?.value, id)
   }
-  async function picture(item, choice, input, report, checkpoint) {
+  async function render(item, choice, input, report, checkpoint) {
     if (item.sent && item.output) {
       await check()
       return item.output
     }
-    const stage = input.ref || input.remix ? 'remix' : 'render'
+    const video = input.video
+    const stage = video ? 'video' : input.ref || input.remix ? 'remix' : 'render'
     const query = {
-      method: stage === 'remix' ? 'image.img2img' : choice.mode === 'model' ? 'images.generate' : 'helper.text_to_image',
+      method: video ? choice.mode === 'model' ? 'video.generate' : 'helper.video_generate'
+        : stage === 'remix' ? 'image.img2img' : choice.mode === 'model' ? 'images.generate' : 'helper.text_to_image',
       idempotency_key: item.key,
     }
     async function account(response) {
@@ -316,7 +348,7 @@ export function aicc(os, app, user, check) {
     }
     let response, issue = '', info = {}
     if (!item.sent) {
-      const { routing, selected, provider } = await prepare(stage, choice, report, stage === 'remix')
+      const { routing, selected, provider } = await prepare(stage, choice, report, stage === 'remix' || !!video, input.need)
       const params = {
         prompt: item.prompt,
         ...(input.negative ? { negative_prompt: input.negative } : {}),
@@ -325,25 +357,32 @@ export function aicc(os, app, user, check) {
         idempotency_key: item.key,
       }
       const client = os.getAiccClient()
-      const request = stage === 'remix'
+      const request = video
+        ? { ...video, ...routing, execution_mode: 'immediate', idempotency_key: item.key }
+        : stage === 'remix'
         ? { ...params, exact_model: selected, images: [input.ref] }
         : { ...params, ...routing, n: 1 }
       await check()
       await checkpoint({ sent: true, selected: selected || null })
-      report({ phase: '正在生成图片', selected, provider })
+      report({ phase: video ? '正在生成视频' : '正在生成图片', selected, provider })
       await check()
       const stopTracking = track(query, report)
       try {
         response = await timed(
-          stage === 'remix'
+          video
+            ? choice.mode === 'model' ? client.videoGenerate(request) : client.helperVideoGenerate(request)
+            : stage === 'remix'
             ? client.imageToImage(request)
             : choice.mode === 'model'
             ? client.imagesGenerate(request)
             : client.helperTextToImage(request),
-          600000,
+          video ? 1200000 : 600000,
         )
       } catch (e) {
         if (e?.halt) throw e
+        if (video && e.code === 'http_error' && [400, 403, 413].includes(e.data?.status)) {
+          throw Object.assign(Error('AICC 拒绝视频请求（HTTP ' + e.data.status + '），请检查模型及素材权限和大小'), { terminal: true })
+        }
         const code = e.code === 'http_error' ? e.data?.status : e.code
         issue = /^[a-z0-9_.-]{1,70}$/i.test(String(code || ''))
           ? 'AICC 请求异常（' + code + '）。'
@@ -356,7 +395,7 @@ export function aicc(os, app, user, check) {
       if (response) {
         const data = response.status === 'running' ? detail(response) : await account(response)
         info = { taskId: data.taskId || null, actual: data.actual || null }
-        if (response.status !== 'succeeded') await checkpoint(info)
+        if (video || response.status !== 'succeeded') await checkpoint(info)
         if (response.status === 'failed') {
           throw Object.assign(Error('生成失败（' + (response.error?.code || 'AICC') + '）'), {
             terminal: true,
@@ -375,8 +414,9 @@ export function aicc(os, app, user, check) {
         }
         await checkpoint({ taskId: id })
       }
-      const output = await taskOutput(item.taskId, report, 600000).catch((e) => {
-        if (/task_not_found/.test(e.message)) {
+      const output = await taskOutput(item.taskId, report, video ? 1200000 : 600000).catch((e) => {
+        if (e.code === 'task_not_found' || /task_not_found/.test(e.message)) {
+          if (video) throw Error('任务中心无法读取视频任务。请核对 Flux 的应用身份，保留任务 ID 稍后取回。')
           throw Error('任务中心无法读取此任务。若已有图片回执，可导入回执找回原图。')
         }
         throw e
@@ -386,17 +426,20 @@ export function aicc(os, app, user, check) {
         ...output.value, task_id: item.taskId, status: 'succeeded',
         artifacts: output.artifacts ?? output.value?.artifacts,
         usage: output.usage ?? output.value?.usage,
+        cost: output.cost ?? output.value?.cost,
       }
       const data = await account(response)
       if (data.actual) info.actual = data.actual
     }
-    if (response.status !== 'succeeded') throw Error('AICC 未返回有效的图片状态')
+    if (response.status !== 'succeeded') throw Error('AICC 未返回有效的生成状态')
     const artifacts = response.artifacts || []
-    const resource = response.images?.[0] ?? response.image ??
+    const resource = video
+      ? response.videos?.[0]?.resource ?? artifacts.find((a) => a.mime?.startsWith('video/') || a.name === 'video')?.resource
+      : response.images?.[0] ?? response.image ??
       artifacts.find((a) => a.mime?.startsWith('image/'))?.resource ?? artifacts[0]?.resource
     if (!resource) {
       await checkpoint(info)
-      throw Object.assign(Error('模型未返回图片，请检查任务详情。'), { terminal: true })
+      throw Object.assign(Error('模型未返回' + (video ? '视频' : '图片') + '，请检查任务详情。'), { terminal: true })
     }
     await check()
     const result = { resource }
@@ -407,16 +450,25 @@ export function aicc(os, app, user, check) {
     } else if (resource.kind === 'url' && resource.url?.startsWith('obj://bucket/')) {
       info.output = { resource: { kind: 'url', url: resource.url } }
     }
+    if (video) {
+      const metering = usage.read({ id: item.id, taskId: info.taskId || item.taskId })
+      if (metering) info.usage = metering
+      const cost = response.cost ?? response.usage?.cost
+      if (Number.isFinite(cost?.amount) && typeof cost.currency === 'string') {
+        info.cost = { amount: cost.amount, currency: cost.currency.slice(0, 32) }
+      }
+    }
     await checkpoint(info)
     return result
   }
   return {
     invoke,
     resume,
-    picture,
+    picture: render,
+    video: render,
     pictureAddress,
     usage,
     catalog,
-    preview: (stage, choice) => prepare(stage, choice, undefined, true),
+    preview: (stage, choice, need) => prepare(stage, choice, undefined, true, need),
   }
 }

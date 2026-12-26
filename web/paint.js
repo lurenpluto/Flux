@@ -363,6 +363,7 @@ export async function renderer(context) {
         complete() ? '已加入「我的系列」。可点击缩略图查看原图。' : '取回已有任务不会再次调用模型。'
       }</p>
       <div class="group"><button class="btn" data-finish>${complete() ? '完成' : '结束本组'}</button>
+      ${done() ? '<button class="btn" data-share-batch>' + icon('share') + '分享到 HomeStation</button>' : ''}
       ${done() ? '<button class="btn primary" data-series-view>查看系列</button>' : ''}
       ${
         waiting.length
@@ -433,6 +434,8 @@ export async function renderer(context) {
         }
       }
       if (done()) {
+        get('[data-share-batch]').onclick = () =>
+          context.share(batch.name, batch.items.filter((item) => item.done).map((item) => item.id))
         get('[data-series-view]').onclick = () => {
           const name = batch.name
           if (complete()) batch = null

@@ -1,4 +1,5 @@
-import { asImage, checkSize, extensions } from './media.js'
+import { asImage, asVideo, checkSize, checkVideoSize, extensions, maxBytes, videoTypes } from './media.js'
+import { validateVideoInput } from './video.js'
 import { bundle, restore } from './recipe.js'
 import { isPreference, validateChoice } from './preferences.js'
 
@@ -11,12 +12,30 @@ const photoPrefix = 'data:image/jpeg;base64,'
 
 const text = (value, max) => typeof value === 'string' && value.length <= max
 function validateFile(file) {
-  if (!Object.hasOwn(extensions, file?.mime) || !/^[a-f0-9]{64}$/.test(file?.sha256) || !file?.obj_id) {
-    throw Error('无效的原图引用')
+  if ((!Object.hasOwn(extensions, file?.mime) && !Object.hasOwn(videoTypes, file?.mime)) || !/^[a-f0-9]{64}$/.test(file?.sha256) || !/^cyfile:[a-f0-9]{64}$/.test(file?.obj_id)) {
+    throw Error('无效的媒体文件引用')
   }
-  checkSize(file.size)
+  if (Object.hasOwn(videoTypes, file.mime)) checkVideoSize(file.size)
+  else checkSize(file.size)
   return file
 }
+function validateFilm(row) {
+  const v = row.video
+  validateVideoInput(v)
+  validateChoice(v.route)
+  if (row.kind !== 'series' || row.picture || row.recipe?.format !== 'video' ||
+    (v.shots.length ? row.parent !== v.shots[0].work : row.recipe.ref !== (v.mode === 'single')) ||
+    !Object.hasOwn(videoTypes, v.mime) || !Number.isFinite(v.duration) || v.duration <= 0 ||
+    ![v.width, v.height].every((n) => Number.isSafeInteger(n) && n > 0) ||
+    ![v.actual, v.selected, v.taskId, v.skill].every((s) => s === null || text(s, 512)) ||
+    !text(row.cover, 4000000) || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(row.cover) ||
+    v.cost && (!Number.isFinite(v.cost.amount) || !text(v.cost.currency, 32))) throw Error('视频作品记录无效')
+  if (row.original instanceof Blob) {
+    checkVideoSize(row.original.size)
+    if (row.original.type !== v.mime) throw Error('视频格式与作品不一致')
+  } else if (validateFile(row.file).mime !== v.mime) throw Error('视频与作品不符')
+}
+
 function validatePicture(row) {
   const p = row.picture
   if (
@@ -54,6 +73,7 @@ export function validate(row) {
     (row.kind === 'series' && (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 48))
   ) throw Error('无效的 Flux 记录内容')
   if (row.picture !== undefined) validatePicture(row)
+  if (row.video !== undefined) validateFilm(row)
   return { ...row, recipe: restore(row.recipe) }
 }
 
@@ -74,7 +94,7 @@ function asPhoto(bytes) {
   return photoPrefix + btoa(data)
 }
 
-export function objectStore(os, bucket, ndn, author, check) {
+export function objectStore(os, bucket, ndn, author, check, ndm) {
   const { app, user } = author
   const objects = bucket.userBucketId(app, user, 'objects')
   const assets = bucket.userBucketId(app, user, 'assets')
@@ -155,17 +175,45 @@ export function objectStore(os, bucket, ndn, author, check) {
     images.set(asset.sha256, { photo, asset })
     return photo
   }
-  const fileKey = (file) => 'renders/' + file.sha256 + '.' + extensions[file.mime]
-  async function original(file) {
+  const fileKey = (file) => Object.hasOwn(videoTypes, file.mime)
+    ? 'videos/' + file.sha256 + '.' + videoTypes[file.mime]
+    : 'renders/' + file.sha256 + '.' + extensions[file.mime]
+  async function uploadLarge(key, blob) {
+    const options = { endpoint: endpoint || location.origin, sessionToken: (await check()).session_token }
+    const file = new File([blob], key.split('/').pop(), { type: blob.type })
+    const snapshot = await ndm.importFiles([file], { ...options, mode: 'single_file', autoStartUpload: false })
+    try {
+      await check()
+      const result = await ndm.ensureUploaded(snapshot.sessionId, {
+        ...options, bind: { bucketId: assets, key, contentType: blob.type, ifNoneMatch: '*' },
+      })
+      if (!result.binding || result.binding.key !== key || result.binding.bucket_id !== assets) {
+        throw Error('视频分块上传未完成，原件仍在本机')
+      }
+      return result.binding
+    } finally {
+      ndm.releaseImportSession(snapshot.sessionId)
+    }
+  }
+  async function verifyPicture(row) {
+    const record = await known(objects, keyFor(row.id))
+    if (record?.obj_id !== row.rev.obj_id) throw Error('作品版本已变化')
+    await verifyBinding(row.file)
+  }
+  async function verifyBinding(file) {
     validateFile(file)
     const key = fileKey(file)
     const binding = await call('get', assets, key)
-    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('原图绑定与作品不一致')
-    const response = await call('fetchObject', assets, key, { version: binding.version })
+    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('原件绑定与作品不一致')
+    return { key, version: binding.version }
+  }
+  async function original(file) {
+    const { key, version } = await verifyBinding(file)
+    const response = await call('fetchObject', assets, key, { version })
     const bytes = await response.arrayBuffer()
-    if (bytes.byteLength !== file.size || await digest(bytes) !== file.sha256) throw Error('原图校验失败')
-    const blob = await asImage(new Blob([bytes]))
-    if (blob.type !== file.mime) throw Error('原图类型校验失败')
+    if (bytes.byteLength !== file.size || await digest(bytes) !== file.sha256) throw Error('原件校验失败')
+    const blob = await (Object.hasOwn(videoTypes, file.mime) ? asVideo : asImage)(new Blob([bytes]))
+    if (blob.type !== file.mime) throw Error('原件类型校验失败')
     await check()
     return blob
   }
@@ -174,14 +222,15 @@ export function objectStore(os, bucket, ndn, author, check) {
       await original(row.file)
       return row.file
     }
-    const blob = await asImage(row.original)
-    if (blob.type !== row.picture.mime) throw Error('图片格式与作品记录不一致')
+    const blob = await (row.video ? asVideo : asImage)(row.original)
+    if (blob.type !== (row.video ?? row.picture).mime) throw Error('媒体格式与作品记录不一致')
     const info = { mime: blob.type, size: blob.size, sha256: await digest(await blob.arrayBuffer()) }
     const key = fileKey(info)
     let binding = await known(assets, key)
     if (!binding) {
       try {
-        const put = await call('putBytes', assets, key, blob, { contentType: info.mime, if_none_match: '*' })
+        const put = blob.size > maxBytes ? await uploadLarge(key, blob) :
+          await call('putBytes', assets, key, blob, { contentType: info.mime, if_none_match: '*' })
         return validateFile({ ...info, obj_id: put.obj_id })
       } catch (e) {
         if (e.code !== 'precondition_failed') throw e
@@ -200,18 +249,18 @@ export function objectStore(os, bucket, ndn, author, check) {
     const asset = photo ? await upload(photo) : null
     const data = { id, kind, recipe: content, asset, parent: parent ?? null }
     if (kind === 'series') {
-      if (row.picture) {
+      if (row.picture || row.video) {
         const file = await storeOriginal(row)
         const cover = await upload(row.cover)
         return {
           ...encode({
-            schema: 'flux.picture.v1',
+            schema: row.video ? 'flux.video.v1' : 'flux.picture.v1',
             ...data,
             author,
             date,
             name,
             prompts: bundle(recipe).prompts,
-            picture: row.picture,
+            ...(row.video ? { video: row.video } : { picture: row.picture }),
             file,
             cover,
           }),
@@ -234,7 +283,7 @@ export function objectStore(os, bucket, ndn, author, check) {
       return validate({ id, kind, choice: doc.choice, rev })
     }
     if (schema === 'flux.deleted.v1') return validate({ id, kind, rev, deleted: true })
-    const rendered = kind === 'series' && schema === 'flux.picture.v1'
+    const rendered = kind === 'series' && ['flux.picture.v1', 'flux.video.v1'].includes(schema)
     if (!rendered && schema !== (kind === 'series' ? 'flux.work.v1' : 'flux.state.v1')) {
       throw Error('不能读取此对象版本，请更新 Flux')
     }
@@ -251,8 +300,9 @@ export function objectStore(os, bucket, ndn, author, check) {
       ? { date, name, author: doc.author }
       : { date, star }
     if (rendered) {
-      if (!doc.picture || !doc.cover) throw Error('作品缺少图片信息')
-      meta.picture = doc.picture
+      const media = schema === 'flux.video.v1' ? 'video' : 'picture'
+      if (!doc[media] || !doc.cover) throw Error('作品缺少媒体信息')
+      meta[media] = doc[media]
       meta.file = validateFile(doc.file)
       meta.cover = await download(doc.cover)
     }
@@ -307,7 +357,7 @@ export function objectStore(os, bucket, ndn, author, check) {
       if (!report(id, entries.size)) return
       const row = await read(id, rev)
       if (row.kind === 'series' && !row.deleted) {
-        if (row.picture) await original(row.file)
+        if (row.picture || row.video) await original(row.file)
         const pinned = await known(objects, 'works/' + rev.obj_id)
         if (pinned?.obj_id !== rev.obj_id) throw Error('缺少作品的独立绑定')
       }
@@ -315,5 +365,5 @@ export function objectStore(os, bucket, ndn, author, check) {
     }
     return counts
   }
-  return { heads, read, prepare, write, audit, author, original }
+  return { heads, read, prepare, write, audit, author, original, verifyPicture }
 }

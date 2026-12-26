@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.2.3",
+  "version": "0.3.1",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",
@@ -17,8 +17,8 @@
       "en": "Flux"
     },
     "summary": {
-      "zh-CN": "从图片或想法出发，生成单张或系列作品，保存配方、提示词与原图。",
-      "en": "Create images and series from a visual recipe and keep the original artwork with its prompts."
+      "zh-CN": "从图片或想法出发创作分镜与短片，保存原作和配方，分享单图或图集到 HomeStation。",
+      "en": "Create illustrated stories and short videos. Keep the originals and share photos or galleries to HomeStation."
     },
     "description": {},
     "icons": {},

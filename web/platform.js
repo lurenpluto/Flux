@@ -1,5 +1,7 @@
+import { station } from './station.js'
 import { readOutput } from './media.js'
 import { aicc, timed } from './aicc.js'
+import { videoRequest } from './video.js'
 import { storyBrief } from './story.js'
 import { initial, parseSkill, stageFor, withSkill } from './preferences.js'
 import { aspects, pair } from './catalog.js'
@@ -9,14 +11,14 @@ import { objectStore, validate } from './objects.js'
 const APP = 'flux.lurenpluto.bns.did'
 export async function connect() {
   if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return {}
-  const { buckyos, bucket, ndn } = await import('./sdk/browser.mjs')
+  const { buckyos, bucket, ndn, ndm } = await import('./sdk/browser.mjs')
   await buckyos.initBuckyOS(APP)
   const account = await buckyos.getAccountInfo()
   if (!account?.user_id) return { login: () => buckyos.login() }
-  return services(buckyos, bucket, account.user_id, ndn)
+  return services(buckyos, bucket, account.user_id, ndn, ndm)
 }
 
-export function services(os, bucket, user, ndn) {
+export function services(os, bucket, user, ndn, ndm) {
   const zone = os.getZoneHostName()
   const id = bucket.userBucketId(APP, user, 'series')
   async function check() {
@@ -27,6 +29,7 @@ export function services(os, bucket, user, ndn) {
     return current
   }
   const ai = aicc(os, APP, user, check)
+  const remote = ndn && objectStore(os, bucket, ndn, { app: APP, user, zone }, check, ndm)
   return {
     user,
     resume: ai.resume,
@@ -35,6 +38,51 @@ export function services(os, bucket, user, ndn) {
     preview: ai.preview,
     pickup: (objectId) =>
       readOutput(os, bucket, APP, user, check, { resource: { kind: 'named_object', obj_id: objectId } }),
+    async direct(instruction, report, choice) {
+      return ai.invoke([{ type: 'text', text: withSkill(instruction, choice.skill) }], report, 'vary', choice)
+    },
+    async film(job, report, save) {
+      const { shots, mode, compressed } = job.input
+      let video = true, need
+      if (!job.sent) {
+        const { validateVideoGeneration, videoGenerationRequirement } = await import('./sdk/browser.mjs')
+        const resources = []
+        report({ phase: '准备视频素材' })
+        for (const shot of shots) {
+          if (!compressed) {
+            resources.push({ kind: 'named_object', obj_id: shot.file })
+          } else {
+            const row = await this.remote.read(shot.id, { obj_id: shot.work })
+            if (row.file?.obj_id !== shot.file) throw Error('原图版本已变化，请重新选择分镜')
+            const url = URL.createObjectURL(await this.remote.original(row.file))
+            try {
+              resources.push(await frameInput(url))
+            } finally {
+              URL.revokeObjectURL(url)
+            }
+          }
+        }
+        if (!shots.length && mode === 'single') resources.push(await frameInput(source(job.recipe)))
+        video = videoRequest(job.input, resources)
+        validateVideoGeneration(video)
+        need = videoGenerationRequirement(video)
+      }
+      const output = await ai.video(job, job.choice, { video, need }, report, async (patch) => {
+        const next = { ...job, ...patch }
+        await save(next)
+        Object.assign(job, patch)
+      })
+      const kind = output.resource.kind
+      const method = kind === 'base64' ? '内联数据' :
+        kind === 'named_object' || output.resource.url?.startsWith('obj://bucket/') ? '具名文件' : 'AICC 产物链接'
+      report({ phase: '取回视频原件 · ' + method })
+      const original = await readOutput(os, bucket, APP, user, check, output, true)
+      await check()
+      report({ phase: '读取视频时长与封面 · ' + (original.size / 1048576).toFixed(2) + ' MiB' })
+      const meta = await inspectFilm(original)
+      await check()
+      return { original, ...meta }
+    },
     async paint(batch, item, report, save) {
       const d = batch.recipe
       let ref
@@ -115,7 +163,8 @@ export function services(os, bucket, user, ndn) {
         }))
     },
     scope: JSON.stringify([zone, user, APP]),
-    remote: ndn && objectStore(os, bucket, ndn, { app: APP, user, zone }, check),
+    remote,
+    share: remote && station(os, remote, check),
     async pull(known, receive) {
       const client = os.getBucketClient()
       let marker, failure
@@ -187,39 +236,39 @@ export async function database(scope = 'local') {
     req.onerror = () => reject(req.error)
   })
   db.onversionchange = () => db.close()
-  let revision
+  const revisions = new Map()
   return {
-    pendingRender: () =>
+    pendingRender: (slot = 'current') =>
       new Promise((resolve, reject) => {
-        const req = db.transaction('render').objectStore('render').get('current')
+        const req = db.transaction('render').objectStore('render').get(slot)
         req.onsuccess = () => {
-          revision = req.result?.revision
+          revisions.set(slot, req.result?.revision)
           resolve(req.result?.batch)
         }
         req.onerror = () => reject(req.error)
       }),
-    keepRender: (batch) =>
+    keepRender: (batch, slot = 'current') =>
       new Promise((resolve, reject) => {
         const tx = db.transaction('render', 'readwrite')
         const store = tx.objectStore('render')
-        const before = revision
+        const before = revisions.get(slot)
         const next = batch ? crypto.randomUUID() : undefined
-        const request = store.get('current')
+        const request = store.get(slot)
         request.onsuccess = () => {
           if (request.result?.revision !== before) {
             tx.abort()
             return
           }
-          if (batch) store.put({ batch, revision: next }, 'current')
-          else store.delete('current')
+          if (batch) store.put({ batch, revision: next }, slot)
+          else store.delete(slot)
         }
         tx.oncomplete = () => {
-          revision = next
+          revisions.set(slot, next)
           resolve()
         }
         tx.onabort = () =>
           reject(
-            Error(tx.error ? '无法保存生图进度，请检查存储空间' : '另一标签页已更新生图任务，请刷新页面'),
+            Error(tx.error ? '无法保存生成进度，请检查存储空间' : '另一标签页已更新生成任务，请刷新页面'),
           )
       }),
     all: () =>
@@ -268,6 +317,36 @@ async function imageData(url, edge) {
     width: canvas.width,
     height: canvas.height,
     data: canvas.toDataURL('image/jpeg', .89).split(',')[1],
+  }
+}
+
+async function frameInput(url) {
+  const { data } = await imageData(url, 1440)
+  if (data.length > 4 * 1024 * 1024 * 4 / 3) throw Error('参考图超过 AICC 内联素材限制')
+  return { kind: 'base64', mime: 'image/jpeg', data_base64: data }
+}
+
+async function inspectFilm(blob) {
+  const player = document.createElement('video')
+  const url = URL.createObjectURL(blob)
+  try {
+    player.muted = true
+    player.playsInline = true
+    await timed(new Promise((resolve, reject) => {
+      player.onloadeddata = resolve
+      player.onerror = () => reject(Error('浏览器无法解码视频，请保留任务并检查格式'))
+      player.preload = 'auto'
+      player.src = url
+    }), 30000)
+    const { videoWidth: width, videoHeight: height, duration } = player
+    if (!width || !height || !Number.isFinite(duration) || duration <= 0) throw Error('无法确认视频时长和尺寸')
+    player.width = width
+    player.height = height
+    return { width, height, duration, cover: raster(player, 512).toDataURL('image/jpeg', .86) }
+  } finally {
+    player.removeAttribute('src')
+    player.load()
+    URL.revokeObjectURL(url)
   }
 }
 

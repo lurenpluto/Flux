@@ -872,11 +872,13 @@ export function artwork(row, os, apply) {
     </div>
     ${
       footer(
+        button('share', '分享到 HomeStation', '', 'share') +
         button('original', '下载原图', '', 'out') + button('reuse', '用配方继续创作', 'primary', 'studio'),
       )
     }`,
   )
   dialog.className = 'art-dialog'
+  $('#body [data-act="share"]').dataset.id = row.id
   showUsage($('.art-info .usage-panel'), os.usage, [row])
   const img = $('.art-view img'), state = $('#art-state'), save = $('[data-act="original"]')
   let url
@@ -925,7 +927,7 @@ export function objectDetails(row) {
     `<strong>${esc(row.name)}</strong>
     <p>${esc(row.author.user)} · ${esc(row.author.zone)}<br>${new Date(row.date).toLocaleString('zh-CN')}</p>
     <div class="record-info">作品 ID<code>${esc(id)}</code></div>
-     ${row.file ? '<div class="record-info">原图 ID<code>' + esc(row.file.obj_id) + '</code></div>' : ''}
+     ${row.file ? '<div class="record-info">' + (row.video ? '视频' : '原图') + ' ID<code>' + esc(row.file.obj_id) + '</code></div>' : ''}
     ${row.parent ? `<div class="record-info">源作品 ID<code>${esc(row.parent)}</code></div>` : ''}
     <p>作品 ID 用于核对内容和追溯来源。此对象仅在个人桶中保存，尚未公开分享、签名或登记权属。</p>
     ${footer(button('close', '关闭') + button('copyid', '复制作品 ID', 'primary', 'copy'))}`,

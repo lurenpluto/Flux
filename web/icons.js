@@ -43,6 +43,7 @@ const paths = {
   bin: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   check: 'M4 12l5 5L20 6',
   plus: 'M12 4v16M4 12h16',
+  share: 'M12 15V3m-5 5 5-5 5 5M5 11H3v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8h-2',
   back: 'M20 12H4m7-7-7 7 7 7',
 }
 export const icon = (name) =>

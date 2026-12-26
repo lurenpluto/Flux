@@ -182,6 +182,7 @@ export function showPrompt(d, negative, favorite) {
   for (const el of document.querySelectorAll('[data-lang]')) {
     pressed(el, el.dataset.lang === (negative ? 'negative' : d.lang))
   }
+  $('#studio [data-act="film"]').hidden = d.format !== 'video' || negative
   $('[data-act="paint"]').hidden = d.format !== 'image' || negative
   const checkbox = $('#ref')
   checkbox.checked = d.ref
@@ -225,8 +226,14 @@ function grouped(rows, key) {
 }
 export function showUsage(panel, meter, rows, series = false) {
   if (!meter || !rows.length) return
-  const items = rows.map((r) => ({ id: r.id, taskId: r.picture.taskId }))
-  const title = series ? '系列生图 · ' + items.length + ' 张' : '本张生图'
+  const items = rows.map((r) => ({ id: r.id, taskId: (r.video ?? r.picture).taskId }))
+  const videos = rows.filter((r) => r.video).length
+  const title = series
+    ? videos ? '系列生成 · ' + (items.length - videos) + ' 张图片 · ' + videos + ' 个视频' : '系列生图 · ' + items.length + ' 张'
+    : videos ? '本次视频' : '本张生图'
+  rows.forEach((r, i) => {
+    if (r.video?.usage && !meter.read(items[i])) meter.remember(items[i], r.video.usage)
+  })
   panel.hidden = false
   panel.innerHTML = '<div><strong></strong><small></small></div><button class="btn small">刷新用量</button>'
   const refresh = panel.querySelector('button')
@@ -235,7 +242,7 @@ export function showUsage(panel, meter, rows, series = false) {
     const pending = refresh.disabled ? '正在查询…' : '暂时无法查询'
     const label = (list) => message && list.every((item) => !meter.read(item)) ? pending : meter.summary(list)
     panel.querySelector('strong').textContent = title + ' · ' + label(items)
-    note.textContent = message || (series ? '按已保存作品的生图任务去重，配方和润色单独计量。' :
+    note.textContent = message || (series ? '按已保存作品的生成任务去重，配方和润色单独计量。' :
       breakdown(meter.read(items[0])) || (items[0].taskId ? '详情以 AICC 回报为准' : '没有任务 ID，无法补查'))
     if (series) {
       const tiles = panel.parentElement.querySelectorAll('.tile-usage')
@@ -268,11 +275,13 @@ export function showUsage(panel, meter, rows, series = false) {
 export function showLibrary(tab, records, series, filter, user, meter) {
   const gallery = tab === 'gallery'
   const saved = tab === 'series'
+  const hasPictures = saved && series && records.some((r) => r.kind === 'series' && r.name === series && r.picture)
   const actions = gallery
     ? button('today', '今日惊喜', 'primary', 'spark')
     : saved
     ? (user ? button('pull', '立即同步', '', 'roll') + button('recover', '找回图片', '', 'out') : '') +
-      button('import', '导入配方', '', 'upload')
+      button('import', '导入配方', '', 'upload') + (hasPictures ? button('film', '制作短视频', '', 'video') +
+          button('share', '分享到 HomeStation', 'primary', 'share') : '')
     : `<div class="seg">
       <button data-act="all" aria-pressed="${!filter}">全部</button>
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>
@@ -294,7 +303,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
         ? r.kind === 'series' && (!series || r.name === series)
         : r.kind === 'history' && (!filter || r.star)
     )
-    if (saved && series) pictures = rows.filter((row) => row.picture)
+    if (saved && series) pictures = rows.filter((row) => row.picture || row.video)
     if (saved && !series) {
       items = grouped(rows, (r) => r.name).map((list) =>
         tile(
@@ -302,6 +311,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
           `data-series="${esc(list[0].name)}"`,
           list[0].name,
           (list.some((r) => r.picture) ? list.filter((r) => r.picture).length + ' 张图片 · ' : '') +
+            (list.some((r) => r.video) ? list.filter((r) => r.video).length + ' 个视频 · ' : '') +
             list.length + ' 个版本 · ' + time(list[0].date),
           '',
           list.find((r) => r.cover)?.cover,
@@ -317,11 +327,12 @@ export function showLibrary(tab, records, series, filter, user, meter) {
         tile(
           r.recipe,
           `data-open="${r.id}"`,
-          r.picture?.total > 1
+          r.video ? '▶  ' + r.recipe.title : r.picture?.total > 1
             ? r.picture.index + ' / ' + r.picture.total + ' · ' +
               (r.recipe.edits[scope({ ...r.recipe, format: 'video' })] ? r.recipe.title : label(r.recipe))
             : label(r.recipe),
-          (r.picture
+          (r.video ? '视频 · ' + Number(r.video.duration.toFixed(1)) + ' 秒 · ' + r.video.width + ' × ' + r.video.height
+            : r.picture
             ? r.picture.width + ' × ' + r.picture.height
             : formats[r.recipe.format] + '配方 · ' + r.recipe.aspect) + ' · ' + time(r.date),
           `<div class="line"><span class="sub">${
@@ -344,7 +355,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
           ${small('remove', user ? '从所有设备移除' : '移除本机记录', 'bin', `data-id="${r.id}"`)}
         </div></div>`,
           r.cover,
-          !!r.picture,
+          !!(r.picture || r.video),
         )
       ).join('')
     }

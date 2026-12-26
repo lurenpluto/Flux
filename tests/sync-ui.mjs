@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { serve } from '../scripts/serve.mjs'
+import { shareUI } from './share-ui.mjs'
+import { videoUI } from './video-ui.mjs'
 import { paintUI } from './paint-ui.mjs'
 import { storyUI } from './story-ui.mjs'
 import { settingsUI } from './settings-ui.mjs'
@@ -25,7 +27,7 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
   await mkdir('test-results', { recursive: true })
   const browserSDK = `
     import { bucket, buckyos as sdk, AiccClient, TaskManagerClient } from './real.mjs'
-    export { bucket, ndn } from './real.mjs'
+    export { bucket, ndn, ndm, validateVideoGeneration, videoGenerationRequirement } from './real.mjs'
     const key=${JSON.stringify(token)}
     const clientFor=t=>new bucket.BucketClient(new sdk.kRPCClient(location.origin+'/kapi/nfs-server',t),{dataPlaneBase:'',sessionTokenProvider:()=>t})
     const appReader=clientFor(${JSON.stringify(appSession)})
@@ -33,7 +35,7 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
       initBuckyOS:()=>{},
       getZoneHostName:()=> 'flux.test',
       getAccountInfo:()=>({user_id:'alice',session_token:key}),
-      getZoneServiceURL:()=>'/kapi/nfs-server',
+      getZoneServiceURL:service=>service==='aicc'?location.origin+'/kapi/aicc':'/kapi/nfs-server',
       getServiceRpcClient:app=>({call:(method,params)=>globalThis.agentRpc(app,method,params)}),
       getAiccClient:()=>new AiccClient({call:(method,request)=>globalThis.modelRpc(method,request)}),
       getTaskManagerClient:()=>new TaskManagerClient({call:(method,request)=>globalThis.modelRpc(method,request)}),
@@ -292,7 +294,10 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
     await settingsUI(a, b)
     await paintUI(a, b, output, scope)
     await storyUI(a, b)
+    await shareUI(a, scope)
+    const large = await videoUI(a, b)
     assert.deepEqual(errors, [])
+    return large
   } finally {
     await browser.close()
     files.close()

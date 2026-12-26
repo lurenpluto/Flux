@@ -15,7 +15,8 @@ const board = {
 export async function storyUI(a, b) {
   const { p, click, act } = a
   const get = (selector) => p.locator(selector)
-  await p.evaluate((board) => {
+  await p.evaluate(async (board) => {
+    const images = await Promise.all(['snow', 'canal', 'coast', 'train'].map(globalThis.scene))
     const original = globalThis.modelRpc
     globalThis.scripts = []
     globalThis.modelRpc = (method, r) => {
@@ -39,6 +40,7 @@ export async function storyUI(a, b) {
       const result = original(method, r)
       if (method === 'helper.text_to_image') {
         result.task_id = 'board-image-' + globalThis.renderCalls.length
+        result.images = [images[globalThis.renderCalls.length - 1]]
         result.usage = { total_tokens: 300 }
       }
       return result
@@ -96,12 +98,17 @@ export async function storyUI(a, b) {
   })
   assert.match(await get('.paint-usage').innerText(), /本次创作合计 · 1,414 tokens/)
   await a.status('已同步')
+  await click('[data-share-batch]')
+  assert.equal(await get('.share-stage img').count(), 4)
+  await click('[data-sh-close]')
   await click('[data-series-view]')
   await b.wake()
   await b.status('已同步')
   await b.click('nav [data-tab=series]')
   await b.click('[data-series="茶杯里的云鲸"]')
   const works = b.p.locator('.picture-tile [data-open]')
+  await works.nth(3).waitFor()
+  await b.status('已同步')
   assert.match(await works.nth(1).innerText(), /2 \/ 4 · 茶雾升起/)
   await works.nth(1).click()
   await b.click('.shot-video summary')

@@ -4,6 +4,8 @@ import { Library } from './library.js'
 import { initIcons } from './icons.js'
 import { clipboardImage, connect, database, pastedImage, upload } from './platform.js'
 import { $, showFields, showLibrary, showPicture, showPrompt } from './view.js'
+import { openShare } from './share.js'
+import { filmStudio } from './film.js'
 import { renderer } from './paint.js'
 import { openSettings } from './settings.js'
 import { initial } from './preferences.js'
@@ -14,8 +16,8 @@ let library, records = [], parent = null, busy = false, again = false, timer, pr
 const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
-let painter
-const editing = () => modalOpen() || $('#paint').open
+let painter, films
+const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
 const modalOpen = () => popup.open || settingsDialog.open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
@@ -80,14 +82,17 @@ function schedule(delay = 550) {
   clearTimeout(timer)
   timer = setTimeout(synchronize, delay)
 }
-async function synchronize() {
+function synchronize() {
   if (busy) {
     again = true
-    return
+    return busy
   }
   if (!library || library.waiting || library.error || modalOpen()) return
-  busy = true
+  busy = syncLibrary()
   status()
+  return busy
+}
+async function syncLibrary() {
   try {
     await library.sync()
     problem = ''
@@ -345,7 +350,17 @@ function showWork(r) {
     update(r.recipe, true, true, '', r.rev?.obj_id ?? null)
   })
 }
+function share(name, ids) {
+  if (!os.share || !library) return ui.toast('请登录 BuckyOS 后分享已同步的原图')
+  if (popup.open) popup.close()
+  openShare({ os, library, name, ids, sync: synchronize })
+}
 const actions = {
+  share: (b) => {
+    const id = b.dataset.id
+    share(id ? byId(id)?.name : series, id ? [id] : undefined)
+  },
+  film: () => films.open(tab === 'series' ? { series } : { recipe: d, parent }),
   paint: () => painter.open(d, parent, parent && records.find((r) => r.rev?.obj_id === parent)?.name,
     preparation.get(d)),
   settings: () => settings(),
@@ -422,6 +437,7 @@ async function handle(b) {
     ui.toast('已复制 ' + color)
   } else if (open) {
     const r = byId(open)
+    if (r.video) return films.play(r)
     if (r.picture) return showWork(r)
     update(
       r.recipe,
@@ -472,6 +488,7 @@ async function boot() {
       preference,
       settings,
       showWork,
+      share,
       planStory: (seed) => modalTask('vary', seed),
       viewSeries: (name) => navigate('series', name),
       refresh: () => {
@@ -483,6 +500,20 @@ async function boot() {
   } catch (e) {
     warn(e)
     $('[data-act="paint"]').disabled = true
+  }
+  try {
+    films = await filmStudio({
+      os, db, library, preference, settings,
+      viewSeries: (name) => navigate('series', name),
+      refresh: () => {
+        refresh()
+        status()
+        schedule(0)
+      },
+    })
+  } catch (e) {
+    warn(e)
+    $('[data-act="film"]').disabled = true
   }
   $('#loading').hidden = true
   navigate('studio')

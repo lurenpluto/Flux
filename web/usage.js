@@ -1,13 +1,14 @@
 const fields = [
   'input_tokens', 'output_tokens', 'total_tokens', 'image_input_tokens', 'image_output_tokens',
-  'cache_read_input_tokens', 'reasoning_tokens', 'image_units',
+  'cache_read_input_tokens', 'reasoning_tokens', 'image_units', 'video_output_tokens', 'video_seconds', 'reference_images',
 ]
 const count = (n) => Number.isSafeInteger(n) && n >= 0
+const valid = (k, n) => k === 'video_seconds' ? Number.isFinite(n) && n >= 0 : count(n)
 const format = (n) => n.toLocaleString('en-US')
 
 export function tokens(raw) {
   const usage = {}
-  for (const k of fields) if (count(raw?.[k])) usage[k] = raw[k]
+  for (const k of fields) if (valid(k, raw?.[k])) usage[k] = raw[k]
   const sum = usage.input_tokens + usage.output_tokens
   if (usage.total_tokens == null && count(sum)) usage.total_tokens = sum
   return usage
@@ -17,9 +18,10 @@ export function breakdown(usage) {
   return [
     ['input_tokens', '输入'], ['output_tokens', '输出'], ['image_input_tokens', '其中图片输入'],
     ['image_output_tokens', '图片输出'], ['cache_read_input_tokens', '缓存读取'], ['reasoning_tokens', '推理'],
-    ['image_units', '图片计量'],
-  ].filter(([k]) => count(usage?.[k])).map(([k, label]) =>
-    label + ' ' + format(usage[k]) + (k === 'image_units' ? ' 张' : ' tokens')
+    ['image_units', '图片计量', ' 张'], ['video_output_tokens', '其中视频输出'],
+    ['video_seconds', '视频计量', ' 秒'], ['reference_images', '参考图', ' 张'],
+  ].filter(([k]) => valid(k, usage?.[k])).map(([k, label, unit = ' tokens']) =>
+    label + ' ' + format(usage[k]) + unit
   ).join(' · ')
 }
 
@@ -34,7 +36,7 @@ export function usageLabel(entries) {
 function combine(events) {
   const result = {}
   for (const k of fields) {
-    if (events.every((u) => count(u[k]))) result[k] = events.reduce((sum, u) => sum + u[k], 0)
+    if (events.every((u) => valid(k, u[k]))) result[k] = events.reduce((sum, u) => sum + u[k], 0)
   }
   return tokens(result)
 }

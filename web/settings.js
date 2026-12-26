@@ -1,3 +1,4 @@
+import { capabilities, noVideoModels } from './video.js'
 import { $, pressed } from './view.js'
 import { icon } from './icons.js'
 import {
@@ -263,6 +264,8 @@ function routeEditor(os, stage, choice, root, invalidate) {
           ? 'AI 中心策略组'
           : stage === 'vision'
           ? '视觉模型'
+          : stage === 'video'
+          ? '视频模型'
           : stage === 'render'
           ? '文生图模型'
           : stage === 'remix'
@@ -271,7 +274,7 @@ function routeEditor(os, stage, choice, root, invalidate) {
       }
         <select id="pick-route"></select></label>
       ${
-        manual && stage !== 'render' && stage !== 'remix'
+        manual && !['render', 'remix', 'video'].includes(stage)
           ? '<label class="stack">推理级别<select id="pick-level"></select></label>'
           : ''
       }
@@ -381,7 +384,8 @@ function routeEditor(os, stage, choice, root, invalidate) {
               set(item, true)
             }
           }
-          hint.textContent = '指定调用 · ' + choice.model
+          hint.textContent = '指定调用 · ' + choice.model + (stage === 'video'
+            ? ' · ' + capabilities(variants.find((v) => v.id === choice.model)?.video) : '')
         }
       }
       if (selected !== -1) set(list[selected], true)
@@ -391,7 +395,7 @@ function routeEditor(os, stage, choice, root, invalidate) {
       } else {
         hint.textContent = list.length
           ? (group ? '使用已有策略组，不修改系统分配。' : '只显示此步骤可用的模型，按服务区分。')
-          : '当前没有可选的' + prefix + '，可去 AI 中心配置后刷新。'
+          : manual && stage === 'video' ? noVideoModels : '当前没有可选的' + prefix + '，可去 AI 中心配置后刷新。'
       }
       picker.onchange = () => {
         hint.className = 'route-hint'

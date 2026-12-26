@@ -8,6 +8,7 @@ export const stages = {
     logical: 'llm.write',
     hint: '把配方整理成适合当前媒介的提示词。',
   },
+  video: { title: '视频生成', icon: 'video', logical: 'video.generate', hint: '从提示词、首尾帧或多张分镜生成视频。' },
   render: {
     title: '文字生图',
     icon: 'gallery',
@@ -21,7 +22,7 @@ export const stages = {
     hint: '勾选「配合参考图」时，依据图片与提示词创作。',
   },
 }
-export const apiType = (stage) => stages[stage].logical.startsWith('image.') ? stages[stage].logical : 'llm'
+export const apiType = (stage) => /^(image|video)\./.test(stages[stage].logical) ? stages[stage].logical : 'llm'
 export const stageFor = (task, picture) => task === 'analyze' ? (picture ? 'vision' : 'idea') : task
 export const initial = () => ({ mode: 'system', policy: {} })
 export const isPreference = (id) =>
@@ -91,7 +92,10 @@ export function modelsFor(data, stage) {
     const key = name + '@' + provider
     const item = families.get(key) ?? { name, provider, variants: [] }
     if (!item.variants.some((v) => v.id === id)) {
-      item.variants.push({ id, level, label: levels[level], stream: row.capabilities?.streaming === true })
+      item.variants.push({
+        id, level, label: levels[level], stream: row.capabilities?.streaming === true,
+        ...(stage === 'video' && row.capabilities?.video_generation ? { video: row.capabilities.video_generation } : {}),
+      })
     }
     families.set(key, item)
   }

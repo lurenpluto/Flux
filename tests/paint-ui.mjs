@@ -8,6 +8,7 @@ async function mockImages({ id, ready }) {
     for (let i = 0; i < bytes.length; i += 16384) text += String.fromCharCode(...bytes.subarray(i, i + 16384))
     return { kind: 'base64', data_base64: btoa(text), mime: 'image/webp' }
   }
+  globalThis.scene = load
   const [forest, city] = await Promise.all([load('forest'), load('city')])
   const source = { kind: 'named_object', obj_id: id }
   globalThis.renderCalls = []
