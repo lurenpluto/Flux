@@ -3,7 +3,7 @@ import { icon } from './icons.js'
 import { captionWriter } from './caption-ui.js'
 import { imageCount, seriesImages, shareRows, textLimit } from './station.js'
 
-export function openShare({ os, library, name, ids, sync, preference, settings }) {
+export function openShare({ os, library, name, ids, initialCaption, sync, preference, settings }) {
   const pool = seriesImages(library.records, name)
   if (!pool.length) throw Error('请从系列选择已有图片')
   const chosen = ids ? ids.map((id) => pool.find((r) => r.id === id)) :
@@ -221,6 +221,7 @@ export function openShare({ os, library, name, ids, sync, preference, settings }
     closeTarget()
     dialog.replaceChildren()
   }
+  if (initialCaption) caption.value = initialCaption
   dialog.showModal()
   caption.oninput()
   render()

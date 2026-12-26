@@ -7,6 +7,7 @@
   <title>Flux · 灵感画室</title>
   <link rel="icon" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./daily.css">
 </head>
 <body>
 <header class="top">
@@ -16,6 +17,7 @@
       <button data-tab="studio"><i data-i="studio"></i>创作台</button>
       <button data-tab="gallery"><i data-i="gallery"></i>灵感库</button>
       <button data-tab="series"><i data-i="book"></i>我的系列</button>
+      <button data-tab="daily"><i data-i="loop"></i>持续创作</button>
     </nav>
     <div class="tools">
       <button data-act="today" class="today"><i data-i="spark"></i>今日惊喜</button>
@@ -92,8 +94,10 @@
     </section>
   </div>
   <div id="library" hidden></div>
+  <div id="daily" hidden></div>
   <p id="loading" role="status">正在打开画室…</p>
 </main>
+<dialog id="daily-edit" aria-labelledby="daily-title"></dialog>
 <dialog id="share" aria-labelledby="share-title"></dialog>
 <dialog id="film" aria-labelledby="film-title">
   <div class="line modal-head"><h2 id="film-title">制作短视频</h2><button class="icon" data-film-fold aria-label="收起视频面板"><i data-i="x"></i></button></div>

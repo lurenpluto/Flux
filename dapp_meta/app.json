@@ -2,23 +2,32 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",
   "categories": [
-    "web"
+    "dapp"
   ],
-  "permissions": [],
-  "selector_type": "static",
+  "permissions": [
+    {
+      "scope_path": "msg-center/notify",
+      "required": false,
+      "actions": [
+        "write"
+      ],
+      "exp": null
+    }
+  ],
+  "selector_type": "single",
   "presentation": {
     "title": {
       "zh-CN": "Flux 灵感画室",
       "en": "Flux"
     },
     "summary": {
-      "zh-CN": "从图片或想法出发创作分镜与短片，保存原作和配方，用 AI 写文案并分享图集到 HomeStation。",
-      "en": "Create illustrated stories and short videos. Keep originals, write captions with AI and share galleries to HomeStation."
+      "zh-CN": "用图片或故事创作系列插画与短片。让 OOD 每天衍生新画和文案，随时回到画室继续创作。",
+      "en": "Illustrate stories, create short films and let your OOD make a new image and caption each day."
     },
     "description": {},
     "icons": {},
@@ -43,6 +52,20 @@
       "series": {
         "kind": "data",
         "data_policy": "app_data"
+      }
+    },
+    "service_endpoints": {
+      "www": {
+        "protocol": "http",
+        "inner_port": 3000,
+        "required": true,
+        "expose": {
+          "route": {
+            "type": "web"
+          },
+          "scope": "",
+          "allow_guest": true
+        }
       }
     }
   }

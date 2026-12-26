@@ -1,3 +1,4 @@
+import { dailyUI } from './daily-ui.js'
 import { aspects, scenes } from './catalog.js'
 import { needsScene, restore, start, vary, visible } from './recipe.js'
 import { Library } from './library.js'
@@ -16,9 +17,9 @@ let library, records = [], parent = null, busy = false, again = false, timer, pr
 const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
-let painter, films
+let painter, films, daily
 const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
-const modalOpen = () => popup.open || settingsDialog.open
+const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
@@ -197,9 +198,11 @@ function navigate(name, group = '') {
     else b.removeAttribute('aria-current')
   }
   $('#studio').hidden = name !== 'studio'
-  $('#library').hidden = name === 'studio'
-  if (name !== 'studio') showLibrary(tab, records, series, filter, os.user, os.usage)
-  else render()
+  $('#daily').hidden = name !== 'daily'
+  $('#library').hidden = name === 'studio' || name === 'daily'
+  daily.enter(name === 'daily')
+  if (name === 'studio') render()
+  else if (name !== 'daily') showLibrary(tab, records, series, filter, os.user, os.usage)
   globalThis.scrollTo(0, 0)
 }
 function update(next, track = true, addHistory = true, restoreId = '', origin = parent) {
@@ -350,12 +353,13 @@ function showWork(r) {
     update(r.recipe, true, true, '', r.rev?.obj_id ?? null)
   })
 }
-function share(name, ids) {
+function share(name, ids, initialCaption) {
   if (!os.share || !library) return ui.toast('请登录 BuckyOS 后分享已同步的原图')
   if (popup.open) popup.close()
-  openShare({ os, library, name, ids, sync: synchronize, preference, settings })
+  openShare({ os, library, name, ids, initialCaption, sync: synchronize, preference, settings })
 }
 const actions = {
+  daily: (b) => daily.create(b.dataset.id),
   share: (b) => {
     const id = b.dataset.id
     share(id ? byId(id)?.name : series, id ? [id] : undefined)
@@ -515,8 +519,9 @@ async function boot() {
     warn(e)
     $('[data-act="film"]').disabled = true
   }
+  daily = dailyUI({ os, library, preference, settings, navigate, synchronize, share, toast: ui.toast, copy: ui.copy })
   $('#loading').hidden = true
-  navigate('studio')
+  navigate(daily.deepLink ? 'daily' : 'studio')
   status()
   if (library && os.remote) {
     if (library.waiting) syncDialog()

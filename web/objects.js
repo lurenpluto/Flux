@@ -1,3 +1,4 @@
+import { dailyStore } from './daily.js'
 import { asImage, asVideo, checkSize, checkVideoSize, extensions, maxBytes, videoTypes } from './media.js'
 import { validateVideoInput } from './video.js'
 import { bundle, restore } from './recipe.js'
@@ -275,8 +276,8 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     }
     return encode({ schema: 'flux.state.v1', ...data, ...(kind === 'draft' ? { snapshot } : { date, star }) })
   }
-  async function read(id, rev) {
-    const response = await call('fetchObject', objects, keyFor(id))
+  async function read(id, rev, key = keyFor(id)) {
+    const response = await call('fetchObject', objects, key)
     const doc = await response.json()
     if (encode(doc).obj_id !== rev.obj_id || doc.id !== id) {
       throw Error('记录已变化或内容校验失败，请重试同步')
@@ -369,5 +370,6 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     }
     return counts
   }
-  return { heads, read, prepare, write, audit, author, original, verifyPicture }
+  const daily = dailyStore({ known, call, encode, register, objects, read })
+  return { heads, read, prepare, write, audit, author, original, verifyPicture, daily }
 }

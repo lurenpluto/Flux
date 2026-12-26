@@ -9,7 +9,7 @@ import { aspects, pair } from './catalog.js'
 import { fromImage, handoff, source } from './recipe.js'
 import { objectStore, validate } from './objects.js'
 
-const APP = 'flux.lurenpluto.bns.did'
+export const APP = 'flux.lurenpluto.bns.did'
 export async function connect() {
   if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return {}
   const { buckyos, bucket, ndn, ndm } = await import('./sdk/browser.mjs')
@@ -19,7 +19,7 @@ export async function connect() {
   return services(buckyos, bucket, account.user_id, ndn, ndm)
 }
 
-export function services(os, bucket, user, ndn, ndm) {
+export function services(os, bucket, user, ndn, ndm, imaging) {
   const zone = os.getZoneHostName()
   const id = bucket.userBucketId(APP, user, 'series')
   async function check() {
@@ -33,6 +33,7 @@ export function services(os, bucket, user, ndn, ndm) {
   const remote = ndn && objectStore(os, bucket, ndn, { app: APP, user, zone }, check, ndm)
   return {
     user,
+    invoke: ai.invoke,
     resume: ai.resume,
     usage: ai.usage,
     catalog: ai.catalog,
@@ -93,7 +94,7 @@ export function services(os, bucket, user, ndn, ndm) {
       let ref
       if (d.ref && !item.sent) {
         report({ phase: '准备参考图' })
-        const image = await imageData(source(d), 1440)
+        const image = await (imaging?.reference ?? imageData)(source(d), 1440)
         report({ image: image.width + ' × ' + image.height + ' · ' + Math.ceil(image.data.length * 0.75 / 1024) + ' KB' })
         ref = { kind: 'base64', mime: 'image/jpeg', data_base64: image.data }
       }
@@ -114,6 +115,9 @@ export function services(os, bucket, user, ndn, ndm) {
         })
       }
       report({ phase: '读取生成原图', usage: ai.usage.read(item) })
+      if (imaging && result.resource.kind === 'url' && !result.resource.url?.startsWith('obj://bucket/')) {
+        throw Error('后台仅接收 BuckyOS 托管或内联图片，已保留任务回执')
+      }
       const load = () => readOutput(os, bucket, APP, user, check, result)
       const blob = await load().catch(async (e) => {
         if (
@@ -131,6 +135,7 @@ export function services(os, bucket, user, ndn, ndm) {
       })
       await check()
       report({ phase: '校验原图并生成缩略图' })
+      if (imaging) return imaging.preview(blob)
       const bitmap = await createImageBitmap(blob).catch(() => {
         throw Error('无法解码模型生成的图片')
       })

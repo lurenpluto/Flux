@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { install, verify } from '../scripts/deploy-ood.mjs'
+import { checkRuntime, install, verify } from '../scripts/deploy-ood.mjs'
 const did = 'did:bns:flux.lurenpluto'
 const owner = 'lurenpluto'
 const instance = 'flux.lurenpluto.bns.did@lurenpluto'
@@ -69,4 +69,20 @@ test('验证目标及摘要就绪后才探测应用', async () => {
   )
   assert.equal(i, 2)
   await assert.rejects(verify(() => ({ ...status, app_instance_id: 'other' }), pkg), /实例/)
+})
+
+test('升级允许可选的通知写入，拒绝附加权限，页面能打开也要核对脚本与后台状态', async () => {
+  const perm = { scope_path: 'msg-center/notify', actions: ['write'], required: false, exp: null }
+  const f = fixture('UPGRADE')
+  f.plan.install_params = { permissions: [perm] }
+  await install(f.call, pkg, 'plan')
+  for (const patch of [{ required: true }, { actions: ['read', 'write'] }, { scope_path: 'msg-center' }]) {
+    f.plan.install_params.permissions = [{ ...perm, ...patch }]
+    await assert.rejects(install(f.call, pkg, 'plan'))
+  }
+  const info = { scheduler: 'ready', version: '0.4.0' }
+  checkRuntime(info, info.version)
+  assert.throws(() => checkRuntime(info, '0.3.2'), /版本/)
+  assert.throws(() => checkRuntime({ ...info, scheduler: 'unavailable' }, info.version), /数据桶/)
+  assert.throws(() => checkRuntime({ ...info, scheduler: 'checking' }, info.version), /检查/)
 })

@@ -21,7 +21,7 @@ const spec = JSON.parse(await readFile('dapp_meta/app.json', 'utf8')).service_co
 const root = await mkdtemp(join(tmpdir(), 'flux-storage-'))
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-function session(sub, fixture = false) {
+function session(sub, fixture = false, principal = 'user') {
   const claims = {
     sub,
     iss: 'verify-hub',
@@ -29,11 +29,12 @@ function session(sub, fixture = false) {
     ...(fixture
       ? { appid: 'control-panel', target_kind: 'system' }
       : { appid: app, app_instance_id: app + '@' + sub, app_owner_user_id: sub, target_kind: 'app' }),
-    principal_kind: 'user',
+    principal_kind: principal,
     token_use: 'session',
     sudo: false,
   }
-  const input = encode({ alg: 'EdDSA', typ: 'JWT' }) + '.' + encode(claims)
+  const data = principal === 'assertion' ? { sub, iss: 'test-node', appid: app, exp: claims.exp } : claims
+  const input = encode({ alg: 'EdDSA', typ: 'JWT' }) + '.' + encode(data)
   return input + '.' + sign(null, Buffer.from(input), privateKey).toString('base64url')
 }
 const port = createServer()
@@ -91,7 +92,7 @@ async function stop() {
   }
 }
 
-try {
+async function suite() {
   await mkdir(join(root, 'files'))
   await writeFile(
     join(root, 'specs.json'),
@@ -142,6 +143,11 @@ try {
       ndn,
       ndm,
     )
+  if (process.argv.includes('--daily')) {
+    const { dailyTest } = await import('./daily-integration.mjs')
+    await dailyTest(api(), endpoint, token, session(user, false, 'app'), syncUI, session(user, false, 'assertion'))
+    return
+  }
   const device = (os = api(), rows = []) => new Library({ replace: async () => {} }, os, rows)
   assert.deepEqual(await api().remote.audit(), { series: 0, history: 0, draft: 0, deleted: 0, ai: 0 })
   const a = device(), b = device()
@@ -283,6 +289,10 @@ try {
   assert.equal(paged.size, before.size + pageSize)
   await assert.rejects(api().remote.audit(), /校验失败/)
   console.log('PASS 索引分页、只读核验和损坏绑定检测')
+}
+
+try {
+  await suite()
 } finally {
   await stop()
   await rm(root, { recursive: true, force: true })

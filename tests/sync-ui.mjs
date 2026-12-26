@@ -14,7 +14,7 @@ import { start } from '../web/recipe.js'
 const { chromium } = createRequire(import.meta.url)(
   resolve(process.env.FLUX_PLAYWRIGHT || '../buckyos/src/frame/desktop/node_modules/@playwright/test'),
 )
-export async function syncUI(endpoint, token, scope, output, appSession) {
+export async function syncUI(endpoint, token, scope, output, appSession, dailyTest) {
   const files = serve()
   await once(files, 'listening')
   const local = 'http://127.0.0.1:' + files.address().port
@@ -60,6 +60,7 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.4.0',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -105,6 +106,11 @@ export async function syncUI(endpoint, token, scope, output, appSession) {
     return { p, state, act, click, idea, status, wake, fit }
   }
   try {
+    if (dailyTest) {
+      await dailyTest(device, origin)
+      assert.deepEqual(errors, [])
+      return
+    }
     const a = await device(1250)
     await a.p.goto(origin + '/blank')
     await a.p.evaluate(async ({ scope, recipe }) => {

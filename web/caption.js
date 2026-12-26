@@ -75,7 +75,9 @@ export async function captionContent(plan, skill, report = () => {}) {
   const content = [{ type: 'text', text: withSkill(plan.instruction, skill) }]
   if (plan.covers.length) {
     report({ phase: '按分享顺序整理缩略图' })
-    const data = await previewSheet(plan.covers, plan.columns).catch(() => {
+    const data = plan.covers.length === 1 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(plan.covers[0])
+      ? plan.covers[0].split(',')[1]
+      : await previewSheet(plan.covers, plan.columns).catch(() => {
       throw Error('缩略图无法读取，请重新同步或改用生图提示词。')
     })
     report({ image: plan.covers.length + ' 张作品 · ' + Math.ceil(data.length * .75 / 1024) + ' KB' })

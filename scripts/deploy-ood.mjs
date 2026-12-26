@@ -51,7 +51,7 @@ async function run(args) {
   return response.data
 }
 
-async function authenticate() {
+export async function authenticate() {
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
     throw Error('请在本机交互终端运行 npm run deploy，密码将隐藏输入')
   }
@@ -97,6 +97,12 @@ async function authenticate() {
 }
 
 const matches = (actual, expected) => actual === expected || actual === expected.slice(7)
+function notifyOnly(permissions) {
+  return permissions?.length === 1 && permissions[0].scope_path === 'msg-center/notify' &&
+    permissions[0].actions?.length === 1 && permissions[0].actions[0] === 'write' &&
+    !permissions[0].required && permissions[0].exp == null
+}
+
 export async function checkPackage() {
   const manifest = await json(join(root, 'dapp_meta/app.json'))
   const spec = await json(join(root, 'dapp_meta/pikg.json'))
@@ -112,8 +118,9 @@ export async function checkPackage() {
   if (
     !info.valid || !matches(info.pikg_digest, hash) || info.app?.did !== did || info.app.app_id !== appId ||
     info.app.version !== version || info.app.owner !== 'did:bns:' + owner || !info.app.app_doc_object_id ||
-    info.app.app_type !== 'web' || doc?.selector_type !== 'static' || doc.permissions?.length ||
-    info.subpackages?.length !== 1 || info.subpackages[0].key !== 'web' ||
+    info.app.app_type !== 'dapp' || doc?.selector_type !== 'single' || !notifyOnly(doc.permissions) ||
+    doc.service_config_tips?.service_endpoints?.www?.inner_port !== 3000 ||
+    info.subpackages?.length !== 1 || info.subpackages[0].key !== 'script' ||
     doc.service_config_tips?.buckets?.series?.data_policy !== 'app_data' ||
     doc.service_config_tips.buckets.objects?.kind !== 'object' ||
     doc.service_config_tips.buckets.assets?.kind !== 'data' ||
@@ -146,7 +153,8 @@ export async function install(call, candidate, planPath) {
   if (
     plan?.app?.did !== did || plan.app_instance_id !== instance || plan.owner_user_id !== owner ||
     plan.app.version !== candidate.version || plan.app.object_id !== candidate.objectId ||
-    !matches(source?.pikg_digest, candidate.hash) || plan.install_params?.permissions?.length ||
+    !matches(source?.pikg_digest, candidate.hash) ||
+    (plan.install_params?.permissions?.length && !notifyOnly(plan.install_params.permissions)) ||
     !(fresh ? ['FRESH_INSTALL'] : ['UPGRADE', 'SATISFIED']).includes(plan.plan_use)
   ) throw Error('安装计划与已校验的 Flux 包不一致，已停止')
   console.log('预检通过', instance, plan.plan_use)
@@ -156,7 +164,15 @@ export async function install(call, candidate, planPath) {
   }
 }
 
+export function checkRuntime(data, version) {
+  if (data?.version !== version) throw Error('脚本服务未切换至目标版本')
+  if (data.scheduler !== 'ready') {
+    throw Error(data.scheduler === 'unavailable' ? '后台读取 OOD 失败，请检查应用身份和数据桶权限' : '后台尚在检查创作计划')
+  }
+}
+
 export async function probe() {
+  const { version } = await json(join(root, 'dapp_meta/app.json'))
   const info = await json('/opt/buckyos/etc/node_gateway_info.json')
   const route = Object.entries(info.app_info).find(([, v]) => v.app_instance_id === instance && !v.service_id)
     ?.[0]
@@ -167,6 +183,10 @@ export async function probe() {
     const [file, marker] of [
       ['', 'Flux · 灵感画室'],
       ['app.js', 'showPicture'],
+      ['runtime.json', 'scheduler'],
+      ['daily.js', 'flux.plan.v1'],
+      ['daily-ui.js', 'dailyUI'],
+      ['daily.css', 'dl-plan'],
       ['aicc.js', 'lookupInference'],
       ['usage.js', 'queryUsage'],
       ['settings.js', 'openSettings'],
@@ -200,6 +220,7 @@ export async function probe() {
       origin + file,
     ], { signal })
     if (!stdout.includes(marker)) throw Error('页面或脚本尚未就绪 ' + file)
+    if (file === 'runtime.json') checkRuntime(JSON.parse(stdout), version)
   }
   return origin
 }
@@ -228,8 +249,8 @@ export async function verify(call, candidate, inspect = probe, pause = delay) {
 
 async function main(flags) {
   if (flags.length === 1 && flags[0] === '--probe') return console.log('Flux 已就绪', await probe())
-  if (flags.some((s) => !['--build', '--check'].includes(s))) {
-    throw Error('用法 node scripts/deploy-ood.mjs [--build] [--check] 或 --probe')
+  if (flags.some((s) => !['--build', '--check', '--workflow-dv'].includes(s))) {
+    throw Error('用法 node scripts/deploy-ood.mjs [--build] [--check] [--workflow-dv] 或 --probe')
   }
   if (flags.includes('--build')) {
     await import('./build.mjs')
@@ -239,7 +260,9 @@ async function main(flags) {
   }
   const candidate = await checkPackage()
   if (flags.includes('--check')) return
-  console.log('目标', zone, '· 仅安装 Flux 静态应用，不申请额外权限')
+  console.log('目标', zone, '· 升级 Flux 脚本应用，仅声明可选的本人通知权限，默认无创作计划')
+  const dv = flags.includes('--workflow-dv')
+  if (dv) console.log('安装后将测试一次 Workflow 单次定时任务并归档，目标是只读的 get_capabilities')
   const token = await authenticate()
   const parent = join(root, '.local')
   await mkdir(parent, { recursive: true, mode: 0o700 })
@@ -267,6 +290,10 @@ async function main(flags) {
     console.log('Flux 已就绪', await verify(call, candidate))
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+  if (dv) {
+    const { workflowDV } = await import('./workflow-dv.ts')
+    await workflowDV(token)
   }
 }
 

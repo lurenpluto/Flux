@@ -352,6 +352,8 @@ export function showLibrary(tab, records, series, filter, user, meter) {
               ? small('object', '查看作品对象', 'object', `data-id="${r.id}"`)
               : ''
           }
+          ${saved && user && r.rev && !r.pending && r.recipe.format === 'image'
+            ? small('daily', '开启持续创作', 'loop', `data-id="${r.id}"`) : ''}
           ${small('remove', user ? '从所有设备移除' : '移除本机记录', 'bin', `data-id="${r.id}"`)}
         </div></div>`,
           r.cover,

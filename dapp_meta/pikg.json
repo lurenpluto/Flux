@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "output_dir": "../dapp_dist",
-  "pikg_file": "flux-0.3.2.pikg",
+  "pikg_file": "flux-0.4.0.pikg",
   "sub_pkgs": {
-    "web": {
+    "script": {
       "required": true,
       "source": {
         "type": "path",
-        "path": "../dist"
+        "path": "../.local/script"
       }
     }
   }

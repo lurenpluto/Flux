@@ -280,11 +280,10 @@ export function aicc(os, app, user, check) {
       clearTimeout(timer)
     }
   }
-  async function invoke(content, report, stage, choice = initial(), signal) {
+  async function invoke(content, report, stage, choice = initial(), signal, key = crypto.randomUUID()) {
     signal?.throwIfAborted()
     const { routing, selected, provider, stream: canStream } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
-    const key = crypto.randomUUID()
     const stream = !!os.getTaskManagerClient && canStream
     const request = {
       ...routing,

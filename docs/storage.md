@@ -1,4 +1,4 @@
-# Flux 0.3.2 的对象与跨设备同步
+# Flux 0.4.0 的对象与跨设备同步
 
 ## 真实的数据边界
 
@@ -13,6 +13,8 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 | 桶和键 | 格式 | 作用 |
 | --- | --- | --- |
 | `objects/entries/<uuid>` | `flux.work.v1`、`flux.picture.v1`、`flux.video.v1`、`flux.state.v1` 或 `flux.deleted.v1` | 每条系列版本或历史记录独立更新，保留删除标记 |
+| `objects/daily/plans/<uuid>` | `flux.plan.v1` | 固定来源版本、计划状态、排期、创作要求、各步模型与 Skill 选择 |
+| `objects/daily/runs/<计划 UUID>/<YYYY-MM-DD>` | `flux.run.v1` | 当地日期、阶段、请求幂等键、任务、近期摘要、图片对象 ID、文案和通知结果 |
 | `objects/entries/draft` | `flux.state.v1` | 当前账号共用一份可继续编辑的草稿 |
 | `objects/preferences/ai-<stage>` | `flux.ai.v1` | 原有步骤的模型、策略和 Skill 副本 |
 | `objects/share-preferences/ai-caption` 和 `objects/share-preferences/ai-captionVision` | `flux.ai.v1` | 分别对应分享文案的纯文字和看图设置 |
@@ -33,6 +35,14 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 - `flux.ai.v1` 使用 `kind=ai`、`id=ai-<stage>` 和 `choice`。每个步骤单独绑定，原有 stage 取 vision、idea、vary、polish、render、remix 或 video。0.3.2 的 caption 和 captionVision 使用独立键前缀，避免旧版设备把新增设置判为原索引损坏，同步和冲突处理沿用原有逻辑。选择包括模式 system、group 或 model，按需带组的 ID、版本与名称或精确模型名，策略只允许 profile、local_only 和 no_fallback。手册只保存名称与正文。恢复默认会写入一条新的系统模式记录。AI 设置对象与历史、系列分开保存。图片和视频作品为保留实际输入，在完整提示词中包含本次使用的 Skill 正文。旧版普通配方对象格式不变。手册副本会进入个人 OOD 的内容寻址对象，覆盖设置不保证清除旧对象，勿存入凭证。
 - `flux.deleted.v1` 只保留记录 ID 和类型，防止旧备份或离线设备重复导入。作品对象 ID 不受收藏和移除影响。删除标记、已绑定的作品及素材不会自动过期。
 - 各对象明确标记 schema。读取时重新计算对象 ID，检查键与记录 ID、字段、配方、素材绑定和图片摘要，不能解析的格式会报告错误。外部可移植的创作包仍使用原来的 Flux v1 JSON，图片副本直接嵌入文件。
+
+## 持续创作的对象
+
+浏览器用本人的应用会话创建计划或手动排队，后台用节点为此实例签发的应用身份读写同一组桶。计划需在线写入。`daily/` 和原有的条目、偏好索引分开，原有对象格式不变。新计划引用已同步来源的记录 ID 和作品对象 ID，后台按 `works/<jobj:…>` 回读并核对内容。Skill 和策略按创建时的值保存，模型服务可能接收主题、配方、近期摘要、Skill 及用户所选参考图或缩略图。
+
+执行记录的唯一键是计划和当地日期。首次写入使用 `if_none_match: '*'`，后台、暂停操作和重试按 `if_version` 提交，版本冲突会中止本次写入。一个服务内串行扫描，执行记录超过两分钟无更新后才尝试接手。每一步保存阶段、输入、能获得的任务 ID 和服务回报的用量。模型输出有效后保留衍生字段，从最近七幅已保存作品的摘要中提取场景、故事与构图作为下次提示的参考。近期记忆直接取自执行记录。
+
+生图提交前记录请求键，提交情况不明时按原键取回。新画以原有 `flux.picture.v1` 结构保存，沿用原图和预览图桶，`parent` 指向计划所用的来源版本。恢复时检查同一作品 ID、来源和批次，无法核对时停止。作品成功写入后再生成文案和投递私有通知，通知使用独立幂等键。关闭通知或后续步骤失败不会回滚作品。文案保留在执行记录，用户点分享时才带入发布编辑器。
 
 ## 分享到 HomeStation
 
@@ -78,7 +88,7 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 
 ## 已验证与待验证
 
-在 Flux 根目录执行 `npm test`、`npm run test:ui`、`npm run test:storage`。测试使用随本机 BuckyOS 安装的浏览器 SDK 和独立的 nfs-server，临时目录、回环端口、测试用 Ed25519 密钥均只用于本轮测试。两份 Chromium 上下文不共享浏览器数据，使用同一个临时后端。没有用生产账号或生产数据。
+在 Flux 根目录执行 `npm test`、`npm run test:ui`、`npm run test:storage` 和 `npm run test:daily`。测试使用随本机 BuckyOS 安装的浏览器 SDK 和独立的 nfs-server，临时目录、回环端口、测试用 Ed25519 密钥均只用于本轮测试。两份 Chromium 上下文不共享浏览器数据，使用同一个临时后端。没有用生产账号或生产数据。
 
 | 观察 | 处理 |
 | --- | --- |
