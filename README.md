@@ -1,6 +1,6 @@
 # Flux 灵感画室
 
-Flux 是面向 BuckyOS 的静态 Web 应用。从场景、参考图或一句话开始，编排适合图片、循环动画和短视频的提示词。0.3.1 可通过 BuckyOS AICC 把故事拆成分镜，生成单张图片或系列作品，再把原图分享到 HomeStation。已接入视频模型时，也可用分镜制作短视频。循环动画仍可编辑、导出提示词。定时生成和 AI Thread 分发留给后续版本。
+Flux 是面向 BuckyOS 的静态 Web 应用。从场景、参考图或一句话开始，编排适合图片、循环动画和短视频的提示词。0.3.2 可通过 BuckyOS AICC 把故事拆成分镜，生成单张图片或系列作品，按选图写文案，再把原图分享到 HomeStation。已接入视频模型时，也可用分镜制作短视频。循环动画仍可编辑、导出提示词。定时生成和 AI Thread 分发留给后续版本。
 
 ## 第一次创作
 
@@ -27,6 +27,21 @@ Flux 是面向 BuckyOS 的静态 Web 应用。从场景、参考图或一句话�
 4. 在同一 Zone、同一账号的 HomeStation 检查图文和可见范围，确认后发布。多张图片作为一条动态展示，信息流可横向滑动或用鼠标拖动，点开大图后可滑动或用左右方向键翻页。撤回、调整可见范围请在 HomeStation 操作。
 
 只有所选原图和填写的文案会带到发布页。发布链接的参数包含文案和文件对象 ID，可能留在浏览历史中，请勿填写秘密信息。图片文件保留原有元数据。Flux 不附带参考图、配方、提示词或模型记录。关闭 Flux 的分享窗口会清空本次选片和文案，已打开的 HomeStation 发布页独立保留。
+
+### 用 AI 写分享文案
+
+选好图片后，点分享窗口里的「AI 写文案」。默认使用选中作品的生图提示词，按图集顺序写一条动态。你也可以让视觉模型看图。
+
+| 创作素材 | 发给 AICC 的作品信息 |
+| --- | --- |
+| 生图提示词 | 每张图的正向描述，最多取前 1200 个字符，不附加生图手册 |
+| 提示词 + 看图 | 上述文字和按分享顺序拼成的一张 JPEG 缩略图，要求以画面为准 |
+| 只看图 | 只发缩略图，不附带生图提示词 |
+
+1. 默认生成日常随笔、微故事和短诗各一条。选择特定风格时会写三种不同角度的文案，还可选择俏皮互动或创作手记。在补充要求里可以写「用橘猫的口吻，结尾问一个问题」。
+2. 在「设置」里可为纯文字和看图分别指定模型、策略和文案 Skill。展开「查看发给 AI 的内容」可在本地核对完整任务、补充要求、文案 Skill 和缩略图，也能复制任务或下载缩略图交给其他模型。文案输入框里的手写草稿不会自动发给 AI。
+3. 点「生成 3 条」才提交一次推理，可能计费。可查看实际模型、耗时、用量和调用详情。点击风格标签切换备选文案，「采用这条」会填到文案框，可撤销或继续编辑。只有文案框中的内容会带到 HomeStation。
+4. 改变选片、顺序、风格或要求后，之前的候选会失效，输入框的文字保留。关闭窗口或改动选片不能取消已经提交到 AICC 的推理。未采用的建议不会自动保存。发布前请核对画面、表述和可见范围。
 
 ## 制作短视频
 
@@ -80,6 +95,8 @@ Flux 会先查询当前账号可用的视频模型。目录为空时，生成按
 | 文字生图 | `image.txt2img` | 生成图片，沿用原系列生图设置 |
 | 参考图生图 | `image.img2img` | 生成图片，同时附上参考图 |
 | 视频生成 | `video.generate` | 视频模型，支持所选关键帧或参考图、时长和输出要求 |
+| 分享文案 | `llm.write` | 使用正向提示词的语言模型 |
+| 分享文案 · 看图 | `llm.vision` | 可接收 JPEG 预览的视觉模型 |
 
 - **跟随系统**沿用 AI 中心为 Flux 或个人配置的模型。**策略组**读取当前账号的组，在预检、语言模型助手、文生图助手和视频助手请求中传入 `route_group`。参考图生图通过预检选出具体模型后调用 `imageToImage`，无法解析时停止提交。组内未指定该用途时继承系统设置。两种方式均可展开「高级策略」，设置速度或质量偏好、仅本地模型和禁止不可用时回退。偏好受系统用途和管理员策略约束。Flux 不修改系统策略、绑定或权限。
 - **指定模型**用 `listModels({view:'use'})` 读取目录，按用途和能力过滤，排除明确无权使用、不可调用、未定价的条目。同一服务的推理变体显示为档位。提交前复查目录，按步骤用 `chatCompletionsCreate`、`imagesGenerate`、`imageToImage` 或 `videoGenerate` 传入完整的 `exact_model`。语言模型请求关闭联网搜索。直调不携带策略组或调度偏好。
@@ -109,7 +126,7 @@ npm run pack:ood
 npm run deploy
 ```
 
-已有本次打好的 `dapp_dist/flux-0.3.1.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 在一次操作中构建、打包和安装。包是本地未签名开发包，只声明静态 web 子包和自己的数据桶，不要求额外授权。部署不发布到仓库。
+已有本次打好的 `dapp_dist/flux-0.3.2.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 在一次操作中构建、打包和安装。包是本地未签名开发包，只声明静态 web 子包和自己的数据桶，不要求额外授权。部署不发布到仓库。
 
 部署脚本在终端隐藏输入密码，向本机 Verify Hub 申请 10 分钟的 Control Panel 会话。临时会话文件放在 `.local/` 下权限受限的临时目录中，结束时清理。预检会比对应用身份、所有者、安装计划、包内容和权限。安装后检查目标版本和摘要，再经本机 HTTPS 网关读取首页、脚本和 SDK，打印实际访问地址。可用 `npm run probe` 单独检查页面。未确认就绪时先检查 BuckyOS 中的安装任务，避免重复提交。
 
@@ -130,6 +147,6 @@ node scripts/deploy-ood.mjs --check
 
 开发服务器只监听 `http://127.0.0.1:5178`，修改代码后重新构建并刷新。回环地址启用本地模式，不会尝试取得 BuckyOS 会话。UI 测试复用相邻 BuckyOS Desktop 的 Playwright 和本机 Chromium。可通过 FLUX_PLAYWRIGHT 指向已安装的 Playwright 模块目录，通过 FLUX_CHROMIUM 指向浏览器可执行文件。测试截图在 test-results 下。`npm run test:storage` 使用本机 `nfs_server`、临时密钥与独立目录，默认程序路径为 `/opt/buckyos/bin/nfs-server/nfs_server`，可通过 `FLUX_NFS_BIN` 指定。存储测试不访问已安装 Zone 的个人数据。AI 面板测试使用实际浏览器 SDK 的 AICC 和任务客户端，模拟模型目录、路由、推理和 Agent 手册的 RPC 返回，验证 SDK 请求参数和跨端恢复，不向付费模型发送图片。部署授权和浏览器登录也在测试中使用替身。
 
-主要入口为 `web/app.js`。场景与配方在 `web/catalog.js` 和 `web/recipe.js`，界面在 `web/view.js`、`web/dialogs.js` 和 `web/style.css`，分步选择与设置界面在 `web/preferences.js` 和 `web/settings.js`，故事分镜、逐镜提示词与视频编排在 `web/story.js`，视频生成方案和短片工作台在 `web/video.js` 和 `web/film.js`，生图面板与分镜任务在 `web/paint.js` 和 `web/batch.js`，AICC 的路由、任务观察和结果处理在 `web/aicc.js`，用量查询与汇总在 `web/usage.js`，原图读取在 `web/media.js`，本地存储和系统服务边界在 `web/platform.js`，同步与冲突策略在 `web/library.js`，对象编码和桶访问在 `web/objects.js`。内置参考画面的生成说明见 [artwork.md](artwork.md)。
+主要入口为 `web/app.js`。场景与配方在 `web/catalog.js` 和 `web/recipe.js`，界面在 `web/view.js`、`web/dialogs.js` 和 `web/style.css`，分步选择与设置界面在 `web/preferences.js` 和 `web/settings.js`，故事分镜、逐镜提示词与视频编排在 `web/story.js`，视频生成方案和短片工作台在 `web/video.js` 和 `web/film.js`，生图面板与分镜任务在 `web/paint.js` 和 `web/batch.js`，AICC 的路由、任务观察和结果处理在 `web/aicc.js`，用量查询与汇总在 `web/usage.js`，图集分享在 `web/share.js` 和 `web/station.js`，文案任务与候选预览在 `web/caption.js` 和 `web/caption-ui.js`，原图读取在 `web/media.js`，本地存储和系统服务边界在 `web/platform.js`，同步与冲突策略在 `web/library.js`，对象编码和桶访问在 `web/objects.js`。内置参考画面的生成说明见 [artwork.md](artwork.md)。
 
 完成构建后，`node tests/homestation.mjs` 可在独立临时站验证原图登记、原生发布页预填、图集顺序、触屏和键盘切图。测试复用相邻 BuckyOS Desktop 的 Vite、Playwright 与本机 SDK，可用 `FLUX_DESKTOP` 指定 Desktop 源码目录，用 `FLUX_HOMESTATION_BIN` 指定 HomeStation 二进制。发布只发生在回环地址的临时测试站。独立站与真实 Zone 的凭证区别见 [存储说明](docs/storage.md)。

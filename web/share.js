@@ -1,8 +1,9 @@
 import { $, esc, pressed } from './view.js'
 import { icon } from './icons.js'
+import { captionWriter } from './caption-ui.js'
 import { imageCount, seriesImages, shareRows, textLimit } from './station.js'
 
-export function openShare({ os, library, name, ids, sync }) {
+export function openShare({ os, library, name, ids, sync, preference, settings }) {
   const pool = seriesImages(library.records, name)
   if (!pool.length) throw Error('请从系列选择已有图片')
   const chosen = ids ? ids.map((id) => pool.find((r) => r.id === id)) :
@@ -40,11 +41,16 @@ export function openShare({ os, library, name, ids, sync }) {
               <img loading="lazy" src="${r.cover}" alt="${alt(r)}"><span></span>
             </button>`).join('')}</div>
         </section>
-        <label class="stack">分享文案
-          <textarea id="share-caption" maxlength="${textLimit}" rows="4" placeholder="写几句作品背后的故事，也可以留空"></textarea>
-        </label>
-        <div class="line"><button class="text-link" data-sh-name>填入系列名</button><small data-sh-words></small></div>
-        <p>仅分享选中的原图与文案。文案会出现在发布页链接中，配方和提示词留在 Flux。</p>
+        <div class="line"><label for="share-caption">分享文案</label>
+          <button class="btn small" data-caption-toggle aria-controls="caption-panel" aria-expanded="false">${icon('spark')}AI 写文案</button>
+        </div>
+        <section id="caption-panel" hidden aria-label="AI 写文案"></section>
+        <textarea id="share-caption" maxlength="${textLimit}" rows="4" placeholder="写几句作品背后的故事，也可以留空"></textarea>
+        <div class="line">
+          <div class="group"><button class="text-link" data-sh-name>填入系列名</button>
+            <button class="text-link" data-caption-undo hidden>撤销采用</button></div><small data-sh-words></small>
+        </div>
+        <p>HomeStation 只收到所选原图和输入框中的文案。文案会出现在发布页链接中。</p>
       </section>
     </div>
     <footer><div><p data-sh-status role="status"></p><a class="text-link" target="_blank" rel="noopener noreferrer" hidden>打开 HomeStation 发布页 ${icon('external')}</a></div>
@@ -110,6 +116,7 @@ export function openShare({ os, library, name, ids, sync }) {
     })
     get('[data-sh-all]').textContent = pool.length > imageCount ? '选择前 9 张' : '全选'
     go.disabled = !chosen.length
+    writer.selectionChanged()
     if (!chosen.length) togglePicker(true)
     show(focus)
   }
@@ -152,13 +159,16 @@ export function openShare({ os, library, name, ids, sync }) {
     focus = 0
     render()
   }
+  const writer = captionWriter({
+    dialog, chosen, library, os, preference, settings, caption, signal: controller.signal,
+  })
   caption.oninput = () => {
     reset()
     get('[data-sh-words]').textContent = caption.value.length + ' / ' + textLimit
   }
   get('[data-sh-name]').onclick = () => {
     if (!caption.value.startsWith(name)) caption.value = (name + (caption.value ? '\n' + caption.value : ''))
-    caption.oninput()
+    caption.dispatchEvent(new Event('input'))
     caption.focus()
   }
   function closeTarget() {

@@ -280,7 +280,8 @@ export function aicc(os, app, user, check) {
       clearTimeout(timer)
     }
   }
-  async function invoke(content, report, stage, choice = initial()) {
+  async function invoke(content, report, stage, choice = initial(), signal) {
+    signal?.throwIfAborted()
     const { routing, selected, provider, stream: canStream } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
     const key = crypto.randomUUID()
@@ -293,6 +294,7 @@ export function aicc(os, app, user, check) {
       max_output_tokens: 3600,
     }
     await check()
+    signal?.throwIfAborted()
     report({
       phase: '等待模型响应',
       selected,

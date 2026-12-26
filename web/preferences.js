@@ -21,6 +21,8 @@ export const stages = {
     logical: 'image.img2img',
     hint: '勾选「配合参考图」时，依据图片与提示词创作。',
   },
+  caption: { title: '分享文案', icon: 'share', logical: 'llm.write', hint: '按选图顺序，依据生图提示词为 HomeStation 写文案。' },
+  captionVision: { title: '分享文案 · 看图', icon: 'image', logical: 'llm.vision', hint: '看所选作品的缩略图写文案，可以同时参考生图提示词。' },
 }
 export const apiType = (stage) => /^(image|video)\./.test(stages[stage].logical) ? stages[stage].logical : 'llm'
 export const stageFor = (task, picture) => task === 'analyze' ? (picture ? 'vision' : 'idea') : task
@@ -82,7 +84,7 @@ export function modelsFor(data, stage) {
       !exact(id) || !Array.isArray(row.api_types) ||
       !row.api_types.includes(apiType(stage)) ||
       row.accessible === false || row.usable === false || row.credit_price?.state === 'unpriced' ||
-      (stage === 'vision' && row.capabilities?.vision !== true)
+      (stages[stage].logical === 'llm.vision' && row.capabilities?.vision !== true)
     ) continue
     const [model, provider] = id.split('@')
     const match = /^(.+):reasoning-([a-z]+)$/.exec(model)
@@ -126,7 +128,7 @@ export function routeOptions(stage, choice) {
   }
   return {
     logical_model: stages[stage].logical,
-    requirements: stage === 'vision' ? { vision: true } : {},
+    requirements: stages[stage].logical === 'llm.vision' ? { vision: true } : {},
     ...(apiType(stage) !== 'llm' ? {} : { disable: { web_search: true } }),
     ...(mode === 'group' ? { route_group: group.id } : {}),
     ...(Object.keys(policy).length ? { policy } : {}),

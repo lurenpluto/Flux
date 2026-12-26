@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",
@@ -17,8 +17,8 @@
       "en": "Flux"
     },
     "summary": {
-      "zh-CN": "从图片或想法出发创作分镜与短片，保存原作和配方，分享单图或图集到 HomeStation。",
-      "en": "Create illustrated stories and short videos. Keep the originals and share photos or galleries to HomeStation."
+      "zh-CN": "从图片或想法出发创作分镜与短片，保存原作和配方，用 AI 写文案并分享图集到 HomeStation。",
+      "en": "Create illustrated stories and short videos. Keep originals, write captions with AI and share galleries to HomeStation."
     },
     "description": {},
     "icons": {},

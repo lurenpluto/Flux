@@ -2971,10 +2971,100 @@ body:has(#aiDock:not([hidden])):has(#paintDock:not([hidden])) #filmDock {
 #share small, #share p {
   color: #666862;
 }
-#share label textarea {
+#share-caption {
   font-size: 15px;
   min-height: 94px;
   max-height: 220px;
+}
+#share [data-caption-toggle] {
+  background: var(--tint);
+  color: #b43d17;
+  border-color: #f7d8ca;
+}
+#share [data-caption-toggle][aria-expanded=true] {
+  border-color: #e65930;
+}
+#caption-panel {
+  padding: 13px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  background: #fcf8f4;
+  border: 1px solid #eee4da;
+  border-radius: 13px;
+}
+.caption-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#caption-panel .stack {
+  font-size: 13px;
+}
+#caption-panel input, #caption-panel select {
+  background: white;
+  padding: 7px 9px;
+  font-size: 14px;
+}
+.caption-plan, .caption-submit {
+  gap: 12px;
+  font-size: 13px;
+  color: #665951;
+  overflow-wrap: anywhere;
+}
+#share .caption-submit small {
+  flex: 1;
+  line-height: 1.5;
+}
+#caption-panel .caption-drafts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+.caption-drafts .seg {
+  width: 100%;
+  background: #f0e9e3;
+}
+.caption-drafts .seg button {
+  flex: 1;
+  font-size: 13px;
+  padding: 0 4px;
+}
+#share .caption-drafts p {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 2px 3px;
+}
+.caption-drafts .text-link {
+  justify-self: end;
+  font-weight: 600;
+}
+.caption-material {
+  font-size: 13px;
+  color: #665951;
+}
+.caption-material summary {
+  cursor: pointer;
+}
+.caption-material img {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  margin-top: 8px;
+}
+.caption-material textarea {
+  font-size: 13px;
+  margin-top: 6px;
+  background: white;
+  overflow-wrap: anywhere;
+}
+.caption-progress {
+  border-top: 1px solid #eadfd6;
+  padding-top: 9px;
+  overflow-wrap: anywhere;
 }
 .share-order {
   display: flex;
@@ -3048,7 +3138,7 @@ body:has(#aiDock:not([hidden])):has(#paintDock:not([hidden])) #filmDock {
   flex: 1 1 205px;
   overflow-wrap: anywhere;
 }
-#share footer .share-error {
+#share .share-error {
   color: #ad3b1a;
 }
 #share footer a svg {
@@ -3074,11 +3164,21 @@ body:has(#aiDock:not([hidden])):has(#paintDock:not([hidden])) #filmDock {
   .share-order button {
     width: 59px;
   }
+  #caption-panel {
+    padding: 10px;
+  }
+  .caption-options {
+    gap: 6px;
+  }
+  #caption-panel input, #caption-panel select {
+    font-size: 16px;
+    padding-inline: 5px;
+  }
   #share .share-tools button {
     font-size: 13px;
     padding-inline: 7px;
   }
-  #share label textarea {
+  #share-caption {
     font-size: 16px;
     min-height: 76px;
     height: 84px;

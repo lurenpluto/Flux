@@ -353,7 +353,7 @@ function showWork(r) {
 function share(name, ids) {
   if (!os.share || !library) return ui.toast('请登录 BuckyOS 后分享已同步的原图')
   if (popup.open) popup.close()
-  openShare({ os, library, name, ids, sync: synchronize })
+  openShare({ os, library, name, ids, sync: synchronize, preference, settings })
 }
 const actions = {
   share: (b) => {

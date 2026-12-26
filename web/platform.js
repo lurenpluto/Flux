@@ -1,3 +1,4 @@
+import { captionContent } from './caption.js'
 import { station } from './station.js'
 import { readOutput } from './media.js'
 import { aicc, timed } from './aicc.js'
@@ -38,6 +39,10 @@ export function services(os, bucket, user, ndn, ndm) {
     preview: ai.preview,
     pickup: (objectId) =>
       readOutput(os, bucket, APP, user, check, { resource: { kind: 'named_object', obj_id: objectId } }),
+    async writeCaption(plan, report, choice, signal) {
+      const content = await captionContent(plan, choice.skill, report)
+      return ai.invoke(content, report, plan.stage, choice, signal)
+    },
     async direct(instruction, report, choice) {
       return ai.invoke([{ type: 'text', text: withSkill(instruction, choice.skill) }], report, 'vary', choice)
     },

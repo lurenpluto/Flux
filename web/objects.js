@@ -7,7 +7,11 @@ const uuid = (id) => typeof id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\
 const jobj = (id) => typeof id === 'string' && /^jobj:[a-f0-9]{64}$/.test(id)
 const prefix = 'entries/'
 const prefs = 'preferences/'
-const keyFor = (id) => (isPreference(id) ? prefs : prefix) + id
+const sharePrefs = 'share-preferences/'
+const keyFor = (id) => {
+  const path = !isPreference(id) ? prefix : id.startsWith('ai-caption') ? sharePrefs : prefs
+  return path + id
+}
 const photoPrefix = 'data:image/jpeg;base64,'
 
 const text = (value, max) => typeof value === 'string' && value.length <= max
@@ -317,7 +321,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
         const list = await call('listObjects', objects, { prefix: path, limit: 100, start_after: marker })
         for (const item of list.items) {
           const id = item.key.slice(path.length)
-          if (path === prefs ? !isPreference(id) : id !== 'draft' && !uuid(id)) {
+          if (keyFor(id) !== item.key || (path === prefix && id !== 'draft' && !uuid(id))) {
             throw Error('OOD 索引包含无效标识')
           }
           entries.set(id, revision(item))
@@ -328,7 +332,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
         marker = list.next_start_after
       } while (marker)
     }
-    await Promise.all([scan(prefix), scan(prefs)])
+    await Promise.all([scan(prefix), scan(prefs), scan(sharePrefs)])
     return entries
   }
   async function write(row, payload, base) {

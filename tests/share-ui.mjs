@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { captionUI, singleCaption } from './caption-ui.mjs'
 
 export async function shareUI(a, scope) {
   const { p, act, click } = a
@@ -29,6 +30,7 @@ export async function shareUI(a, scope) {
   await click('[data-sh-drop]')
   assert(await get('[data-sh-go]').isDisabled())
   await click('[data-sh-choice="1"]')
+  await singleCaption(a)
   await p.evaluate(() => {
     globalThis.restoreOpen = window.open
     window.open = () => null
@@ -55,8 +57,7 @@ export async function shareUI(a, scope) {
   await click('[data-sh-choice="0"]')
   await click('[data-sh-pick]')
   await click('[data-sh-index="0"]')
-  const caption = '茶杯里的云鲸\n你看见星星了吗？ #故事 & 光'
-  await get('#share-caption').fill(caption)
+  const caption = await captionUI(a)
   assert(await a.fit())
   await p.screenshot({ path: 'test-results/share.png' })
   await p.setViewportSize({ width: 360, height: 780 })

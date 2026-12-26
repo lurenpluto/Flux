@@ -176,6 +176,8 @@ export async function probe() {
       ['video.js', 'videoPlan'],
       ['film.js', 'filmStudio'],
       ['share.js', 'openShare'],
+      ['caption.js', 'captionPlan'],
+      ['caption-ui.js', 'captionWriter'],
       ['station.js', 'object.register'],
       ['media.js', 'flux.receipts.v1'],
       ['preferences.js', 'image.txt2img'],

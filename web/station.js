@@ -15,7 +15,7 @@ export function seriesImages(records, name) {
   return [...batches.values()].flatMap((batch) => batch.sort((a, b) => a.picture.index - b.picture.index))
 }
 
-export function shareRows(selected, library) {
+export function shareRows(selected, library, requireSync = true) {
   if (!selected.length || selected.length > imageCount || new Set(selected.map((r) => r.id)).size !== selected.length) {
     throw Error('请选 1 至 9 张不同的图片')
   }
@@ -28,7 +28,7 @@ export function shareRows(selected, library) {
         (before.original && before.cover !== r.cover)) {
       throw Error('所选作品已变更、移除或有同步冲突，请核对系列后重新选图。')
     }
-    if (r.pending || !r.rev || !r.file) throw Error('请等待所选原图同步到 OOD 后重试。')
+    if (requireSync && (r.pending || !r.rev || !r.file)) throw Error('请等待所选原图同步到 OOD 后重试。')
     return r
   })
 }

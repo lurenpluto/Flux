@@ -262,7 +262,7 @@ function routeEditor(os, stage, choice, root, invalidate) {
       <label class="stack">${
         group
           ? 'AI 中心策略组'
-          : stage === 'vision'
+          : logical === 'llm.vision'
           ? '视觉模型'
           : stage === 'video'
           ? '视频模型'
