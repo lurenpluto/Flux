@@ -37,6 +37,7 @@ export function services(os, bucket, user, ndn, ndm, imaging) {
     resume: ai.resume,
     usage: ai.usage,
     catalog: ai.catalog,
+    failureDetails: ai.failureDetails,
     preview: ai.preview,
     pickup: (objectId) =>
       readOutput(os, bucket, APP, user, check, { resource: { kind: 'named_object', obj_id: objectId } }),

@@ -1,7 +1,7 @@
 import { bucket, buckyos, namelib, ndm, ndn, RuntimeType } from './sdk/node.mjs'
 import { APP, services } from './web/platform.js'
 import { imaging } from './service/imaging.js'
-import { worker } from './service/runner.js'
+import { notice, worker } from './service/runner.js'
 import { website } from './service/site.js'
 
 function required(name: string) {
@@ -37,16 +37,16 @@ function unavailable() {
   status = 'unavailable'
   console.error('Flux daily scan failed')
 }
-const tick = worker(api, async (p: { name: string }, r: { day: string; id: string; image: { id: string } }) => {
-  await buckyos.getServiceRpcClient('msg-center').call('notify.send', {
-    to_user: owner,
-    kind: 'notice',
-    level: 'normal',
-    prompt: { title: 'Flux · 今日新作', message: '《' + p.name + '》的 ' + r.day + ' 作品已保存到我的系列。' },
-    source: { operation: '持续创作', link: 'https://flux.' + zone + '/?daily=' + r.image.id },
-    idempotency_key: 'flux-' + r.id,
-  })
-}, { error: unavailable })
+const tick = worker(
+  api,
+  async (
+    p: { name: string },
+    r: { id: string; day: string; state: string; step: string; image: { id: string } },
+  ) => {
+    await buckyos.getServiceRpcClient('msg-center').call('notify.send', notice(p, r, owner, zone))
+  },
+  { error: unavailable },
+)
 
 async function scan() {
   try {

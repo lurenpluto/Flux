@@ -84,7 +84,7 @@ export function createPlan(row, values, preference, now = Date.now()) {
 
 export function runKey(r) {
   if (
-    r?.schema !== 'flux.run.v1' || !uuid(r.plan) || !uuid(r.id) || !date(r.day) ||
+    !['flux.run.v1', 'flux.run.v2'].includes(r?.schema) || !uuid(r.plan) || !uuid(r.id) || !date(r.day) ||
     !states.includes(r.state) || typeof r.step !== 'string' || !Object.hasOwn(steps, r.step) ||
     !work(r.source) ||
     !uuid(r.image?.id) || !uuid(r.image.key) || !uuid(r.varyKey) || !uuid(r.captionKey) ||
@@ -95,12 +95,27 @@ export function runKey(r) {
     typeof r.image.sent !== 'boolean' || (r.caption != null && typeof r.caption !== 'string') ||
     (r.work && !work(r.work)) || !Number.isSafeInteger(r.updated)
   ) throw Error('创作记录无法识别')
+  if (r.schema === 'flux.run.v2') {
+    if (
+      !Array.isArray(r.timeline) || r.timeline.some((item) =>
+        !item || !Object.hasOwn(steps, item.step) ||
+        !['running', 'done', 'failed', 'interrupted'].includes(item.state) ||
+        (item.start != null && !Number.isSafeInteger(item.start)) ||
+        (item.end != null && !Number.isSafeInteger(item.end))
+      )
+    ) throw Error('无法识别创作时间记录')
+    if (r.image.override !== undefined) validateChoice({ mode: 'model', policy: {}, model: r.image.override })
+    if (r.paintStage !== undefined && !['render', 'remix'].includes(r.paintStage)) {
+      throw Error('无法识别生图方式')
+    }
+  }
   return 'daily/runs/' + r.plan + '/' + r.day
 }
 
 export function newRun(p, day, now = Date.now()) {
   return {
-    schema: 'flux.run.v1',
+    schema: 'flux.run.v2',
+    timeline: [],
     id: crypto.randomUUID(),
     plan: p.id,
     source: p.work,
@@ -139,13 +154,73 @@ export function canRetry(p, r, day) {
   return r.day === day && (!p.end || day <= p.end)
 }
 
-export function retryRun(r, now = Date.now()) {
-  const issue = { ...r, state: 'queued', updated: now, error: '' }
-  if (r.terminal) {
-    if (r.step === 'vary' || r.step === 'caption') issue[r.step + 'Key'] = crypto.randomUUID()
-    if (r.step === 'render') issue.image = { id: r.image.id, key: crypto.randomUUID(), sent: false }
+export function timeline(r) {
+  if (r.schema === 'flux.run.v2') return r.timeline
+  const log = Object.keys(steps).filter((step) => r.calls[step] || (step === r.step && r.state === 'failed'))
+  return log.map((step) => {
+    const item = { step, state: step === r.step ? r.state === 'failed' ? 'failed' : 'interrupted' : 'done' }
+    if (r.calls[step]) item.call = r.calls[step]
+    if (item.state === 'failed') item.error = r.error || '任务未完成'
+    return item
+  })
+}
+
+export function meteredCalls(r) {
+  const calls = new Map()
+  for (const event of timeline(r)) {
+    const call = event.state === 'running' ? r.calls[event.step] : event.call
+    if (call) calls.set(call.taskId || event, call)
+  }
+  return [...calls.values()]
+}
+
+export function canChangeModel(r) {
+  return r.state === 'failed' && r.step === 'render' && !r.work && !r.image.output &&
+    (!r.image.sent || r.terminal === true)
+}
+
+export function paintChoice(p, r) {
+  const original = p.choices.paint
+  if (!r.image.override) return original
+  if (original.policy.local_only) throw Error('计划仅允许本地模型，不能直接指定其他模型')
+  return validateChoice({
+    mode: 'model',
+    model: r.image.override,
+    policy: {},
+    ...(original.skill ? { skill: original.skill } : {}),
+  })
+}
+
+export function retryRun(r, now = Date.now(), model = '') {
+  if (r.state !== 'failed') throw Error('该记录已不需要重试')
+  const issue = {
+    ...r,
+    schema: 'flux.run.v2',
+    timeline: timeline(r),
+    calls: { ...r.calls },
+    state: 'queued',
+    updated: now,
+    error: '',
+  }
+  if (model && !canChangeModel(r)) throw Error('已有生图请求尚未确认，不能切换模型')
+  if (r.terminal && ['vary', 'caption'].includes(r.step)) {
+    issue[r.step + 'Key'] = crypto.randomUUID()
+    delete issue.calls[r.step]
+  }
+  if (canChangeModel(r)) {
+    const { id, positive, prompt } = r.image
+    issue.image = {
+      id,
+      key: crypto.randomUUID(),
+      sent: false,
+      ...(model ? { override: model } : {}),
+      ...(positive ? { positive } : {}),
+      ...(prompt ? { prompt } : {}),
+    }
+    delete issue.calls.render
   }
   delete issue.terminal
+  runKey(issue)
   return issue
 }
 
@@ -193,6 +268,7 @@ export function dailyStore({ known, call, encode, register, objects, read }) {
     save,
     plans: () => list('daily/plans/'),
     plan: (p) => get(planKey(p)),
+    run: (r) => get(runKey(r)),
     runs: async (p) => (await list('daily/runs/' + p.id + '/')).sort((a, b) => b.day.localeCompare(a.day)),
     source: (p) => read(p.source, { obj_id: p.work }, 'works/' + p.work),
     async entry(id) {

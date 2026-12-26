@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { bucket, buckyos } from '../.local/script/sdk/node.mjs'
 import { start } from '../.local/script/web/recipe.js'
 
 const { fetch } = globalThis
@@ -8,6 +9,7 @@ const serve = Deno.serve
 Deno.serve = (options, handler) => serve({ ...options, hostname: '127.0.0.1' }, handler)
 const token = Deno.env.get('FLUX_TEST_SESSION')
 const calls = []
+const mode = Deno.env.get('FLUX_TEST_BEHAVIOR')
 globalThis.fetch = async (url, init) => {
   const { pathname, search } = new URL(url)
   if (/^\/(bucket|ndm|kapi\/nfs-server)\//.test(pathname + '/')) {
@@ -36,31 +38,72 @@ globalThis.fetch = async (url, init) => {
       result: { session_token: Deno.env.get('FLUX_TEST_APP_SESSION'), refresh_token: 'test' },
     })
   }
-  if (method === 'route.resolve') result = { selected_exact_model: 'demo@local' }
+  if (method === 'models.list') {
+    result = { models: [{ exact_model: 'second@cloud', api_types: ['image.img2img'] }] }
+  } else if (method === 'route.resolve') result = { selected_exact_model: 'demo@local' }
   else if (method === 'helper.llm_chat') {
-    const caption = params.messages[0].content.some((c) => c.type === 'image')
+    const caption = params.messages[0].content.some((c) =>
+      c.type === 'text' && c.text.includes('HomeStation 图片动态写 3 条')
+    )
     calls.push(caption ? 'caption' : 'vary')
     const output = caption
       ? { captions: ['晚风从灯芯上走过。', '沿着小路散步。', '安静的夜晚。'] }
       : { fields: start().fields, insight: '星夜' }
     result = {
       ...base,
-      task_id: 't-daily-text',
+      task_id: caption ? 't-daily-caption' : 't-daily-text',
       message: { content: [{ type: 'text', text: JSON.stringify(output) }] },
     }
   } else if (method === 'image.img2img' && params.images?.[0]?.data_base64) {
-    calls.push('paint')
+    if (mode === 'recover' && params.exact_model !== 'second@cloud') throw Error('wrong model')
+    calls.push(mode === 'recover' ? 'second' : 'paint')
     const data = await Deno.readFile(new URL('../.local/script/web/scenes/canal.webp', import.meta.url))
-    result = {
-      ...base,
-      task_id: 't-daily-image',
-      images: [{ kind: 'base64', mime: 'image/webp', data_base64: Buffer.from(data).toString('base64') }],
+    let image = { kind: 'base64', mime: 'image/webp', data_base64: Buffer.from(data).toString('base64') }
+    if (mode === 'recover') {
+      const client = buckyos.getBucketClient()
+      const target = bucket.userBucketId('aicc', 'alice', 'outputs')
+      const app = Deno.env.get('BUCKYOS_APP_ID')
+      const source = app + '/fixture/recover.webp'
+      const { obj_id } = await client.putBytes(target, source, data, {
+        contentType: 'image/webp',
+        if_none_match: '*',
+      })
+      const key = app + '/' + obj_id.slice(7, 23) + '/image-0'
+      await client.copy({ src_bucket_id: target, src_key: source, dst_bucket_id: target, dst_key: key })
+      image = { kind: 'named_object', obj_id }
     }
+    result = mode === 'timeout'
+      ? {
+        status: 'failed',
+        task_id: 't-daily-timeout',
+        route_trace: { final_model: 'demo@local' },
+        error: {
+          code: 'provider_error',
+          message: 'provider local: HTTP request timed out after 600s https://private.invalid/secret?x=123',
+          retriable: true,
+          details: { request_id: 'aicc-1234', http_status: null, authorization: 'private' },
+        },
+      }
+      : {
+        ...base,
+        route_trace: { final_model: params.exact_model },
+        task_id: 't-daily-image',
+        images: [image],
+      }
   } else if (
     method === 'notify.send' && params.to_user === 'alice' && params.idempotency_key.startsWith('flux-') &&
     params.source.link.startsWith('https://flux.test.example/?daily=')
   ) {
-    calls.push('notify')
+    if (mode === 'timeout') {
+      if (
+        !params.idempotency_key.includes('-failure-') || !params.prompt.message.includes('生成图片失败') ||
+        JSON.stringify(params).includes('600s')
+      ) throw Error('wrong failure notice')
+      calls.push('failure')
+    } else {
+      if (params.idempotency_key.includes('-failure-')) throw Error('wrong success notice')
+      calls.push('notify')
+    }
     result = { notify_id: 'fixture' }
   } else throw Error('unexpected method ' + method)
   console.log('fixture', calls.join(','))

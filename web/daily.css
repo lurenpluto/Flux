@@ -183,8 +183,6 @@
 .dl-featured>div:last-child { padding:24px; min-width:0 }
 .dl-featured h2 { font-size:20px; margin-bottom:4px }
 .dl-featured .dl-caption { font-size:16px; margin:20px 0; color:#493c33 }
-.dl-featured details { font-size:13px; margin-top:16px; color:#75736d }
-.dl-featured summary { cursor:pointer }
 .dl-featured .dl-ops { gap:6px }
 .dl-top .sub span { white-space:nowrap }
 .dl-count { display:flex; align-items:center; gap:15px; margin-bottom:12px }
@@ -208,4 +206,58 @@
   .dl-featured .dl-caption { margin:12px 0 }
   .dl-count h2 { font-size:17px }
   .dl-count { font-size:13px }
+}
+
+.dl-detail-link { display:flex; max-width:100%; white-space:normal; margin-top:14px; color:#6e6b65; font-size:13px; text-align:left; gap:5px; line-height:1.5 }
+.dl-detail-link:enabled:hover { color:var(--accent) }
+.dl-detail-link svg { width:16px; height:16px; flex-shrink:0 }
+.dl-result>div:last-child { min-width:0; overflow-wrap:anywhere }
+.dl-failed:not(.dl-featured) { grid-template-columns:1fr; padding:16px; background:#fff8f1; border:1px solid #f4e1d5; border-radius:14px }
+.dl-failed:not(.dl-featured)>.dl-result-image { display:none }
+.dl-failed .dl-ops { margin-top:12px }
+.dl-failed p.dl-error { font-size:14px; color:#623c2a; margin-block:6px }
+.dl-review { font-size:14px; overflow-wrap:anywhere }
+.dl-review .modal-head { margin-bottom:14px; gap:10px }
+.dl-review .modal-head h2 { line-height:1.5 }
+.dl-review .modal-head .sub { margin-top:3px }
+.dl-review .sub { font-size:13px; line-height:1.65 }
+.dl-problem { padding:12px 15px; border:1px solid #f2ded0; color:#874321; background:#fff7ef; border-radius:12px; line-height:1.65 }
+.dl-problem strong { color:#a93c12; margin-right:12px }
+.dl-problem small { display:block; color:#785f51; font-size:13px }
+.dl-problem small:empty { display:none }
+.dl-panes { display:flex; gap:24px; border-bottom:1px solid var(--line); margin:8px 0 17px }
+.dl-panes button { padding:10px 0; color:#74736c; border-bottom:2px solid transparent; margin-bottom:-1px; font-weight:550 }
+.dl-panes [aria-pressed=true] { color:#c9441a; border-color:var(--accent) }
+.dl-field-row,.dl-model-hint { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.dl-field-row button { flex:none }
+.dl-field-row label { flex:1 }
+.dl-review .stack select { font-size:14px; overflow:hidden; text-overflow:ellipsis; background:white }
+.dl-review .dl-text { display:block; margin:12px 0; max-height:46dvh; min-height:120px; line-height:1.85; padding:14px; color:#443c38; white-space:pre-wrap; overflow-wrap:anywhere }
+.dl-feedback { margin:10px 0 0; color:#a53b1a; font-size:13px }
+.dl-watch:not([hidden]) { display:flex; gap:10px; align-items:center; justify-content:space-between; padding:10px 12px; border-radius:12px; background:var(--soft); color:#504a42; font-size:13px; line-height:1.6 }
+.dl-watch .btn { flex:none }
+.dl-watch.complete { color:#256343; background:#edf7ed }
+.dl-watch.stale { color:#91431d; background:#fff3e9 }
+.dl-feedback:empty { display:none }
+.dl-feedback.ok { color:#24653c }
+.dl-trace { margin:15px 0 0; padding:0; list-style:none; max-height:46dvh; overflow:auto; overscroll-behavior:contain }
+.dl-trace li { position:relative; padding:0 10px 16px 26px; line-height:1.5 }
+.dl-trace li:last-child { padding-bottom:4px }
+.dl-trace li:before { content:""; position:absolute; width:8px; height:8px; top:6px; left:3px; background:#c4b9ad; border-radius:50%; box-shadow:0 0 0 3px #f5f1eb }
+.dl-trace li:not(:last-child):after { content:""; position:absolute; top:20px; bottom:0; left:6px; width:1px; background:var(--line) }
+.dl-trace li.done:before { background:#368456; box-shadow:0 0 0 3px #e3f3e8 }
+.dl-trace li.failed:before,.dl-trace li.running:before { background:var(--accent); box-shadow:0 0 0 3px var(--tint) }
+.dl-trace li.failed strong { color:#b54219 }
+.dl-trace li p { font-size:13px; margin-top:3px; white-space:pre-line; color:#66655f }
+.dl-retry-note { line-height:1.8; margin:0 0 14px }
+.dl-original { margin-bottom:16px; background:var(--soft); padding:12px 14px; font-size:13px; line-height:1.8; border-radius:10px }
+.dl-review .dl-model-hint { margin:4px 0 14px; color:#64635d; font-size:13px }
+.dl-review [data-confirm-retry] { width:100%; margin-top:12px; min-height:44px }
+@media(max-width:520px){
+  .dl-panes { gap:0; justify-content:space-between }
+  .dl-panes button { font-size:13px }
+  .dl-field-row { gap:7px }
+  .dl-review .btn.small { padding:0 9px; font-size:13px }
+  .dl-failed .btn.small { padding-inline:9px; font-size:13px }
+  .dl-trace { max-height:36dvh }
 }

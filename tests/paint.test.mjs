@@ -249,7 +249,7 @@ test('只有 AICC 对象 ID 的回执与任务一起持久化，下载中断后�
     },
   })
   assert.deepEqual((await load(item)).resource, source)
-  assert.equal(item.output.resource.obj_id, id)
+  assert.deepEqual(item.output, { resource: source })
   assert.equal(item.taskId, 'generated')
   assert.equal(item.actual, 'art@server')
   assert.equal(item.selected, 'picture@studio')

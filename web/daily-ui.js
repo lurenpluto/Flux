@@ -1,5 +1,6 @@
+import { dailyReview, errorTitle, noticeStatus, retryTitle } from './daily-review.js'
 import { usageLabel } from './usage.js'
-import { atLimit, canRetry, createPlan, localTime, newRun, retryRun, steps, weekdays } from './daily.js'
+import { atLimit, canRetry, createPlan, localTime, meteredCalls, newRun, steps, weekdays } from './daily.js'
 import { $, button, esc } from './view.js'
 import { icon } from './icons.js'
 import { dimensions, levels, variationDirections } from './catalog.js'
@@ -71,7 +72,7 @@ function editor({ rows, row, store, preference, created, settings }) {
       <label>文案风格<select name="voice">${
     options(Object.entries(voices).map(([k, [v]]) => [k, v]))
   }</select></label></div>
-    <label class="dl-check"><input type="checkbox" name="notify" checked>保存后通过 BuckyOS 通知我</label>
+    <label class="dl-check"><input type="checkbox" name="notify" checked>创作成功或失败时，通过 BuckyOS 通知我</label>
     <details class="dl-policy"><summary>模型、策略和 Skill</summary>
       <p>创建时保存以下设置。点选步骤可修改对应的全局 AI 设置。</p><div></div></details>
     <div class="dl-foot"><p id="dl-summary"></p><p class="dl-error" role="alert"></p>
@@ -201,12 +202,8 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
   function runCard(r, p, featured = false) {
     const row = find(r.image.id)
     const canOpen = r.work && row?.picture && !row.deleted && row.rev?.obj_id === r.work
-    const stats = Object.entries(r.calls)
-    const log = stats.map(([step, c]) =>
-      `<p>${steps[step] || ''} · ${esc(c.actual || c.selected || '系统路由')} · ${usageLabel([c.usage])}${
-        c.taskId ? `<br>任务 ${esc(c.taskId)}` : ''
-      }</p>`
-    ).join('')
+    const stats = meteredCalls(r)
+    const hasOutput = r.instruction || r.fields || r.image.prompt || r.caption
     const title = r.state === 'failed'
       ? steps[r.step] + '失败'
       : r.state === 'queued'
@@ -214,7 +211,7 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       : steps[r.step]
     const retry = canRetry(p, r, today(p))
     return `<article class="dl-result${
-      featured ? ' paper dl-featured' : ''
+      (featured ? ' paper dl-featured' : '') + (r.state === 'failed' ? ' dl-failed' : '')
     }" data-plan="${p.id}" data-run="${r.id}" id="run-${r.image.id}">${
       featured ? '<span class="dl-today-label">' + icon('spark') + ' 今日新作</span>' : ''
     }
@@ -228,33 +225,18 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
     }
       <div>${featured ? '<h2>' + esc(p.name) + '</h2>' : ''}<strong>${r.day}</strong> <span class="${
       r.error ? 'dl-error' : 'sub'
-    }">${title}${r.delivery === 'sent' ? ' · 已通知' : r.delivery === 'disabled' ? ' · 通知已关闭' : ''}</span>
+    }">${title}${noticeStatus(r) ? ' · ' + noticeStatus(r) : ''}</span>
       ${r.caption ? `<p class="dl-caption">${esc(r.caption)}</p>` : ''}
-      ${r.error ? `<p class="dl-error">${esc(r.error)}</p>` : ''}
+      ${r.error ? `<p class="dl-error">${esc(errorTitle(r))}</p>` : ''}
       ${r.work && !canOpen ? '<p class="sub">作品尚未同步或已移除</p>' : ''}
       <div class="dl-ops">${canOpen ? action('share', '分享', 'share') : ''}${
       r.caption ? action('copy', '复制文案', 'copy') : ''
     }
-      ${
-      retry
-        ? action(
-          'retry',
-          r.step === 'notify'
-            ? '重试通知'
-            : r.step === 'render' && r.image.sent && !r.terminal
-            ? '取回图片'
-            : '重试' + steps[r.step],
-          'roll',
-        )
-        : ''
-    }</div>
-      ${
-      stats.length
-        ? `<details data-log="${r.id}"><summary>调用详情 · ${
-          usageLabel(stats.map(([, c]) => c.usage))
-        }</summary>${log}</details>`
-        : ''
-    }</div>
+      ${hasOutput ? action('outputs', '中间结果', 'type') : ''}
+      ${retry ? action('retry', retryTitle(r), 'roll', 'primary') : ''}</div>
+      <button class="dl-detail-link" data-do="trace">${icon('history')}执行详情${
+      stats.length ? ' · ' + usageLabel(stats.map((c) => c.usage)) : ''
+    }${icon('next')}</button></div>
     </article>`
   }
   function card({ p, runs }) {
@@ -295,7 +277,9 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
     } · 计划详情</summary>
         <p>${levels[p.level]} · ${
       p.locks.length ? '锁定' + p.locks.map((k) => dimensions[k]).join('、') : '无锁定项'
-    } · 每月上限 ${p.limit} 张 · ${p.end ? '至 ' + p.end : '长期'} · ${p.notify ? '完成后通知' : '静默保存'}</p>
+    } · 每月上限 ${p.limit} 张 · ${p.end ? '至 ' + p.end : '长期'} · ${
+      p.notify ? '成功或失败时通知' : '静默保存'
+    }</p>
         <p>衍生 · ${esc(describe(p.choices.vary))}</p><p>生图 · ${esc(describe(p.choices.paint))}</p>
         ${
       p.caption === 'off'
@@ -429,10 +413,24 @@ export function dailyUI({ os, library, preference, settings, navigate, synchroni
       if (atLimit(p, runs, day) || p.end && p.end < day) throw Error('已达到计划上限或结束日期')
       await store.save(newRun(p, day))
     }
-    if (name === 'retry') {
-      if (!canRetry(p, r, today(p))) throw Error('已过创作日，不能补生成图片')
-      if (r.step !== 'notify' && !confirm('继续未完成的步骤？已有图片将保留，新的 AI 调用可能计费。')) return
-      await store.save(retryRun(r))
+    if (['retry', 'trace', 'outputs'].includes(name)) {
+      dailyReview({
+        p,
+        r,
+        view: name,
+        store,
+        os,
+        copy,
+        onClose: async () => {
+          await synchronize()
+          if (active) await refresh(true)
+        },
+        onSave: () => {
+          toast('已提交重试，等待 OOD 执行')
+          void refresh(true)
+        },
+      })
+      return
     }
     await refresh(true)
   }

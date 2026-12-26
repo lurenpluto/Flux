@@ -1,4 +1,5 @@
-import { atLimit, due, localTime, newRun } from '../web/daily.js'
+import { atLimit, due, localTime, newRun, paintChoice, steps, timeline } from '../web/daily.js'
+import { modelError } from '../web/aicc.js'
 import { applyAnswer, generate, handoff, scope } from '../web/recipe.js'
 import { artwork, plan } from '../web/batch.js'
 import { captionContent, captionPlan, readCaptions } from '../web/caption.js'
@@ -6,11 +7,53 @@ import { withSkill } from '../web/preferences.js'
 
 const conflict = (e) => e?.code === 'precondition_failed'
 const safeReason = (e) => {
-  const message = String(e?.message || '')
+  const message = modelError(e).message ?? ''
   if (!/[\u4e00-\u9fff]/u.test(message) || /https?:|eyJ|bearer/i.test(message)) {
     return '请检查系统任务、模型配置与存储权限' + (/^[\w.-]{1,50}$/.test(e?.code) ? '（' + e.code + '）' : '')
   }
   return message.slice(0, 200)
+}
+
+export function notice(p, r, owner, zone) {
+  const failed = r.state === 'failed'
+  const title = failed ? 'Flux · 持续创作未完成' : 'Flux · 今日新作'
+  const note = r.work ? '作品已保存。' : r.fields ? '衍生配方已保留。' : ''
+  const message = '《' + p.name + '》的 ' + r.day +
+    (failed ? ' ' + steps[r.step] + '失败。' + note + '打开 Flux 查看详情。' : ' 作品已保存到我的系列。')
+  return {
+    to_user: owner,
+    kind: 'notice',
+    level: 'normal',
+    prompt: { title, message },
+    source: { operation: '持续创作', link: 'https://flux.' + zone + '/?daily=' + r.image.id },
+    idempotency_key: 'flux-' + r.id + (failed ? '-failure-' + r.timeline.length : ''),
+  }
+}
+
+async function deliver(notify, p, r) {
+  try {
+    await notify(p, r)
+    return 'sent'
+  } catch (e) {
+    if (/NOTIFY_DISABLED/.test([e.code, e.message, e.data?.code].join(' '))) return 'disabled'
+    throw e
+  }
+}
+
+async function sendFailure(store, p, r, notify, now) {
+  const event = r.timeline?.at(-1)
+  if (event?.notice !== 'pending' || !p.notify || r.step === 'notify') return
+  const fresh = await store.plan(p)
+  if (fresh?.status !== 'active' || fresh.rev.obj_id !== p.rev.obj_id) return
+  event.noticeStart = now()
+  try {
+    event.notice = await deliver(notify, p, r)
+  } catch {
+    event.notice = 'failed'
+  }
+  event.noticeEnd = now()
+  r.updated = event.noticeEnd
+  r.rev = (await store.save(r)).rev
 }
 
 function instruction(p, r, recipe, recent) {
@@ -48,6 +91,20 @@ function parseReply(read) {
 async function execute(api, p, r, runs, notify, now) {
   const { remote } = api
   const store = remote.daily
+  r.timeline = timeline(r)
+  r.schema = 'flux.run.v2'
+  const previous = r.timeline.at(-1)
+  if (previous?.state === 'running') {
+    previous.state = 'interrupted'
+    if (r.calls[previous.step]) previous.call = structuredClone(r.calls[previous.step])
+  }
+  function finish(state = 'done') {
+    const event = r.timeline.at(-1)
+    if (event?.state !== 'running') return
+    event.end = now()
+    event.state = state
+    if (r.calls[event.step]) event.call = structuredClone(r.calls[event.step])
+  }
   async function checkpoint(step, state = 'running') {
     r.step = step
     r.state = state
@@ -59,10 +116,13 @@ async function execute(api, p, r, runs, notify, now) {
     return fresh?.status === 'active' && fresh.rev.obj_id === p.rev.obj_id
   }
   async function begin(step) {
+    finish()
     if (!await active()) {
       await checkpoint(step, 'queued')
       return false
     }
+    r.step = step
+    r.timeline.push({ step, start: now(), state: 'running' })
     if (!r.work && !r.image.sent) {
       const today = localTime(p.zone, now()).day
       if (r.day !== today || p.end && today > p.end) throw Error('已过创作日，未补生成图片')
@@ -75,12 +135,14 @@ async function execute(api, p, r, runs, notify, now) {
   }
   delete r.error
   try {
-    if (!await begin(r.step)) return
+    if (!await begin('source')) return
     const row = await store.source(p)
     if (row.kind !== 'series' || row.recipe.format !== 'image' || p.work !== r.source) {
       throw Error('找不到计划对应的原配方')
     }
     const base = { ...row.recipe, locks: p.locks, level: p.level }
+    r.paintStage = base.ref ? 'remix' : 'render'
+    r.aspect = base.aspect
     if (!r.fields) {
       if (!await begin('vary')) return
       r.instruction ??= instruction(p, r, base, runs)
@@ -100,8 +162,8 @@ async function execute(api, p, r, runs, notify, now) {
       r.summary = [varied.fields.scene.zh, varied.fields.story.zh, varied.fields.composition.zh].map((s) =>
         s.slice(0, 110)
       ).join(' · ')
-      await checkpoint('render')
     }
+    if (!r.work && !await begin('render')) return
     let saved = await store.entry(r.image.id)
     if (
       saved && (saved.deleted || saved.parent !== p.work || saved.picture?.batch !== r.id ||
@@ -112,18 +174,23 @@ async function execute(api, p, r, runs, notify, now) {
       const recipe = { ...base, fields: r.fields, insight: r.insight, edits: {} }
       const batch = plan(recipe, {
         name: p.name,
-        base: generate(recipe),
+        base: r.image.positive || generate(recipe),
         notes: [''],
-        choice: p.choices.paint,
+        choice: paintChoice(p, r),
         parent: p.work,
         negative: true,
       })
       batch.id = r.id
-      Object.assign(r.image, { positive: batch.items[0].positive, prompt: batch.items[0].prompt })
+      r.image.positive ??= batch.items[0].positive
+      r.image.prompt ??= batch.items[0].prompt
+      r.negative ??= batch.negative
+      batch.negative = r.negative
       batch.items[0] = r.image
-      if (!await begin('render')) return
+      await checkpoint('render')
       const result = await api.paint(batch, r.image, reportFor(r, 'render'), () => checkpoint('render'))
       const picture = artwork(batch, r.image, result)
+      finish()
+      r.timeline.push({ step: 'save', start: now(), state: 'running' })
       await checkpoint('save')
       const payload = await remote.prepare(picture)
       await remote.write(picture, payload)
@@ -136,6 +203,8 @@ async function execute(api, p, r, runs, notify, now) {
       const choice = p.choices.caption
       const brief = captionPlan([saved], p.caption, p.voice, '')
       const content = await captionContent(brief, choice.skill)
+      r.captionInstruction = content[0].text
+      await checkpoint('caption')
       const raw = await api.invoke(
         content,
         reportFor(r, 'caption'),
@@ -144,24 +213,29 @@ async function execute(api, p, r, runs, notify, now) {
         undefined,
         r.captionKey,
       )
-      r.caption = parseReply(() => readCaptions(raw)[0])
+      r.captions = parseReply(() => readCaptions(raw))
+      r.caption = r.captions[0]
     }
     if (p.notify && !r.delivery) {
       if (!await begin('notify')) return
-      try {
-        await notify(p, r)
-        r.delivery = 'sent'
-      } catch (e) {
-        if (!/NOTIFY_DISABLED/.test([e.code, e.message, e.data?.code].join(' '))) throw e
-        r.delivery = 'disabled'
-      }
+      r.delivery = await deliver(notify, p, r)
     }
+    finish()
     await checkpoint('done', 'done')
   } catch (e) {
     if (conflict(e)) throw e
     r.error = safeReason(e)
     r.terminal = !!e.terminal
+    if (r.timeline.at(-1)?.state !== 'running') {
+      r.timeline.push({ step: r.step, start: now(), state: 'running' })
+    }
+    finish('failed')
+    const event = r.timeline.at(-1)
+    event.error = r.error
+    if (e.diagnostic) event.diagnostic = e.diagnostic
+    if (p.notify && r.step !== 'notify') event.notice = 'pending'
     await checkpoint(r.step, 'failed')
+    await sendFailure(store, p, r, notify, now)
     if (
       !r.work && r.day === localTime(p.zone, now()).day &&
       runs.filter((x) => x.day < r.day).slice(0, 2).filter((x) => x.state === 'failed' && !x.work).length === 2
@@ -177,6 +251,9 @@ export function worker(api, notify, { now = Date.now, error = () => {} } = {}) {
   async function scan(p) {
     if (p.status !== 'active') return
     const runs = await store.runs(p)
+    for (const failed of runs.filter((r) => r.state === 'failed' && r.timeline?.at(-1)?.notice === 'pending')) {
+      await sendFailure(store, p, failed, notify, now)
+    }
     const today = localTime(p.zone, now()).day
     const scheduled = due(p, now())
     let run = runs.find((r) => r.state === 'running' || r.state === 'queued')

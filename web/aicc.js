@@ -61,12 +61,40 @@ function detail(response) {
     ...(response.usage ? { usage: tokens(response.usage) } : {}),
   }
 }
+
+export function modelError(error) {
+  const nested = error?.detail ?? error
+  const details = nested?.details ?? error?.details
+  const info = {}
+  const safeId = (value) => typeof value === 'string' && /^[a-z0-9_.:-]{1,100}$/i.test(value) &&
+    !/^(?:eyJ|sk-|ghp_|github_pat_)/i.test(value)
+  const code = error?.code ?? nested?.code
+  if (safeId(code)) info.code = code
+  if (safeId(details?.request_id)) info.requestId = details.request_id
+  if (Number.isInteger(details?.http_status) && details.http_status >= 100 && details.http_status <= 599) {
+    info.http = details.http_status
+  }
+  if (typeof nested?.retriable === 'boolean') info.retriable = nested.retriable
+  const raw = error?.message ?? nested?.message
+  if (typeof raw === 'string') {
+    const sensitive = /\b(?:request[_ -]?body|payload|messages?|prompt|content|headers?|authorization|cookie|credential|password|secret|api[-_ ]?key|(?:access|session|refresh)?[_ -]?token|bearer|data:image)\b\s*[:= "'\t]/i
+    const message = raw.split(/[\r\n{\[]/, 1)[0].split(sensitive, 1)[0]
+      .replace(/\b(?:[a-z]+:\/\/|www\.|sk-|ghp_|github_pat_|eyJ)\S+|[a-z0-9_/+=-]{40,}|[\w.+-]+@[\w.-]+\.[a-z]+/gi, '[已隐藏]')
+      .replace(/\s+/g, ' ').trim().slice(0, 360)
+    if (message) info.message = message
+  }
+  return info
+}
+
+function failed(label, error, fallback) {
+  const diagnostic = modelError(error)
+  return Object.assign(Error(label + '（' + (diagnostic.code || fallback) + '）'), { terminal: true, diagnostic })
+}
+
 function textResult(response, report) {
   report({ ...detail(response), phase: '检查输出' })
   if (response.status !== 'succeeded') {
-    throw Object.assign(Error('AICC 未完成请求（' + (response.error?.code || response.status) + '）'), {
-      terminal: true,
-    })
+    throw failed('AICC 未完成请求', response.error, response.status)
   }
   const text = response.message?.content?.filter((part) => part.type === 'text').map((part) => part.text)
     .join('').trim()
@@ -118,9 +146,7 @@ export function aicc(os, app, user, check) {
       report(taskUpdate(record))
       if (record.phase === 'Terminal') {
         if (record.outcome !== 'Succeeded') {
-          throw Object.assign(Error('任务未完成（' + (record.error?.code || record.outcome) + '）'), {
-            terminal: true,
-          })
+          throw failed('任务未完成', record.error, record.outcome)
         }
         return record.result?.result?.output ?? record.result?.output
       }
@@ -398,9 +424,7 @@ export function aicc(os, app, user, check) {
         info = { taskId: data.taskId || null, actual: data.actual || null }
         if (video || response.status !== 'succeeded') await checkpoint(info)
         if (response.status === 'failed') {
-          throw Object.assign(Error('生成失败（' + (response.error?.code || 'AICC') + '）'), {
-            terminal: true,
-          })
+          throw failed('生成失败', response.error, 'AICC')
         }
       }
     }
@@ -447,7 +471,7 @@ export function aicc(os, app, user, check) {
     if (resource.kind === 'named_object') {
       const ref = outputAddress(response, resource.obj_id)
       if (ref) result.ref = ref
-      info.output = { resource: { kind: 'named_object', obj_id: resource.obj_id }, ref: result.ref }
+      info.output = { resource: { kind: 'named_object', obj_id: resource.obj_id }, ...(ref ? { ref } : {}) }
     } else if (resource.kind === 'url' && resource.url?.startsWith('obj://bucket/')) {
       info.output = { resource: { kind: 'url', url: resource.url } }
     }
@@ -468,6 +492,10 @@ export function aicc(os, app, user, check) {
     picture: render,
     video: render,
     pictureAddress,
+    async failureDetails(id) {
+      const task = await readTask(id)
+      if (task.phase === 'Terminal' && task.outcome !== 'Succeeded' && task.error) return modelError(task.error)
+    },
     usage,
     catalog,
     preview: (stage, choice, need) => prepare(stage, choice, undefined, true, need),

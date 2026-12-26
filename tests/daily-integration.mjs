@@ -9,7 +9,7 @@ import { start } from '../web/recipe.js'
 import { createPlan, localTime } from '../web/daily.js'
 import { initial } from '../web/preferences.js'
 
-async function withWorker(endpoint, token, appSession, assertion, run) {
+async function withWorker(endpoint, token, appSession, assertion, run, behavior = 'ok') {
   const sock = createServer().listen(0, '127.0.0.1')
   await once(sock, 'listening')
   const port = sock.address().port
@@ -30,6 +30,7 @@ async function withWorker(endpoint, token, appSession, assertion, run) {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
       FLUX_TEST_ORIGIN: endpoint,
+      FLUX_TEST_BEHAVIOR: behavior,
       FLUX_TEST_SESSION: token,
       BUCKYOS_APP_DID: 'did:bns:flux.lurenpluto',
       BUCKYOS_DATA_DIR: '/tmp/flux-fixture',
@@ -59,8 +60,10 @@ async function withWorker(endpoint, token, appSession, assertion, run) {
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.4.0')
-        for (const path of ['/', '/app.js', '/sdk/browser.mjs', '/daily-ui.js', '/daily.css']) {
+        assert.equal(info.version, '0.4.2')
+        for (
+          const path of ['/', '/app.js', '/sdk/browser.mjs', '/daily-ui.js', '/daily-review.js', '/daily.css']
+        ) {
           assert.equal((await fetch(addr + path)).status, 200, path)
         }
         for (const path of ['/main.ts', '/service/runner.js', '/sdk/node.mjs', '/runtime.json/../deno.json']) {
@@ -115,7 +118,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.4.0 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.4.2 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const p = await store.save(createPlan(
@@ -207,5 +210,185 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     assert.equal((await store.runs(other)).length, 1)
     assert(await b.fit())
     console.log('PASS daily plan · create, pause, cross-device refresh, caption handoff')
+    await b.click('#run-' + (await store.runs(other))[0].image.id + ' [data-do=trace]')
+    await b.p.locator('#daily-edit .dl-watch').getByText(/自动更新中/).waitFor()
+    await withWorker(endpoint, token, appSession, assertion, async (log) => {
+      assert.match(log, /vary,paint,failure/)
+      assert.doesNotMatch(log, /caption,notify/)
+    }, 'timeout')
+    const [failed] = await store.runs(other)
+    assert.equal(failed.state, 'failed', failed.error)
+    assert.equal(failed.timeline.at(-1).notice, 'sent')
+    assert.equal(failed.timeline.at(-1).diagnostic.requestId, 'aicc-1234')
+    assert(!JSON.stringify(failed).includes('private.invalid'))
+    assert.equal(failed.paintStage, 'remix')
+    assert.equal(failed.work, undefined)
+    await b.p.locator('#daily-edit .dl-problem').getByText('模型服务请求超时').waitFor({ timeout: 12000 })
+    await b.p.locator('#daily-edit [data-pane=retry]').waitFor()
+    await b.p.keyboard.press('Escape')
+    await b.p.locator('[data-do=retry]').first().waitFor()
+    console.log('PASS open execution panel follows queued job to failure with no click')
+    await withWorker(
+      endpoint,
+      token,
+      appSession,
+      assertion,
+      async (log) => assert.doesNotMatch(log, /fixture /),
+    )
+    await a.p.goto(origin + '/?daily=' + failed.image.id)
+    await a.status('已同步')
+    const item = '#run-' + failed.image.id
+    await a.p.locator(item + '.dl-focus').waitFor()
+    const modal = '#daily-edit'
+    await a.p.getByText('模型服务请求超时', { exact: true }).first().waitFor()
+    await a.p.screenshot({ path: 'test-results/daily-failure.png', fullPage: true })
+    await a.click(item + ' [data-do=trace]')
+    await a.p.locator(modal + ' .dl-trace').getByText(/aicc-1234/).waitFor()
+    await a.click(modal + ' [data-copy-trace]')
+    const trace = await a.p.evaluate(() => navigator.clipboard.readText())
+    assert.match(trace, /HTTP request timed out after 600s/)
+    assert.match(trace, /t-daily-timeout/)
+    assert.match(trace, /已知 140 tokens · 1 次未上报/)
+    assert(!trace.includes('private.invalid'))
+    assert(!trace.includes(failed.image.prompt))
+    await a.p.screenshot({ path: 'test-results/daily-trace.png' })
+    await a.click(modal + ' [data-pane=outputs]')
+    await a.click(modal + ' [data-copy-part]')
+    assert.equal(await a.p.evaluate(() => navigator.clipboard.readText()), failed.image.prompt)
+    await a.p.locator('[data-part]').selectOption({ label: '配方 JSON' })
+    await a.click(modal + ' [data-copy-part]')
+    assert.deepEqual(JSON.parse(await a.p.evaluate(() => navigator.clipboard.readText())).fields, failed.fields)
+    await a.p.keyboard.press('Escape')
+    await a.click(item + ' [data-do=retry]')
+    await a.p.keyboard.press('Escape')
+    assert.equal((await store.runs(other))[0].state, 'failed')
+    await b.click('[data-do=refresh]')
+    await b.click(item + ' [data-do=outputs]')
+    await b.p.screenshot({ path: 'test-results/daily-output-mobile.png' })
+    assert(await b.fit())
+    await b.p.keyboard.press('Escape')
+    for (const page of [a.p, b.p]) {
+      await page.evaluate(() => {
+        globalThis.modelRpc = (method, request) => {
+          if (method === 'models.list' && request.view === 'use') {
+            return {
+              models: [
+                { exact_model: 'second@cloud', api_types: ['image.img2img'] },
+                { exact_model: 'plain@local', api_types: ['image.txt2img'] },
+                { exact_model: 'inactive@local', api_types: ['image.img2img'], usable: false },
+              ],
+            }
+          }
+          if (method === 'get_task' && request.task_id === 't-daily-timeout') {
+            return {
+              task: {
+                task_id: request.task_id,
+                schema_id: 'aicc.compute/v1',
+                creator: { app_id: 'app:flux.lurenpluto.bns.did@alice', user_id: 'alice' },
+                phase: 'Terminal',
+                outcome: 'Failed',
+                error: {
+                  code: 'provider_error',
+                  message: 'provider local: HTTP request timed out after 600s',
+                  detail: { details: { request_id: 'aicc-older' }, retriable: true },
+                },
+              },
+            }
+          }
+          throw Error('unexpected ' + method)
+        }
+      })
+    }
+    const legacyRun = { ...failed, schema: 'flux.run.v1' }
+    for (const key of ['timeline', 'aspect', 'paintStage', 'negative']) delete legacyRun[key]
+    await store.save(legacyRun)
+    await b.click('[data-do=refresh]')
+    await b.p.locator(item + ' .dl-error').filter({ hasText: 'provider_error' }).waitFor()
+    await b.click(item + ' [data-do=trace]')
+    await b.p.locator(modal + ' .dl-trace').getByText(/aicc-older/).waitFor()
+    await b.p.locator(modal + ' .dl-problem').getByText('模型服务请求超时').waitFor()
+    await b.p.locator(modal + ' .dl-trace').getByText(/旧记录未保存分步时间/).first().waitFor()
+    await b.click(modal + ' [data-pane=retry]')
+    await b.p.locator('[data-model]').selectOption('second@cloud')
+    assert.equal(await b.p.locator('[data-model] option').count(), 2)
+    assert(await b.fit())
+    await b.p.screenshot({ path: 'test-results/daily-retry-mobile.png' })
+    await b.click('[data-confirm-retry]')
+    await b.p.locator('#daily-edit').waitFor({ state: 'hidden' })
+    const [queued] = await store.runs(other)
+    assert.equal(queued.schema, 'flux.run.v2')
+    assert.equal(queued.state, 'queued')
+    assert.equal(queued.image.override, 'second@cloud')
+    assert.equal(queued.timeline.at(-1).diagnostic.requestId, 'aicc-older')
+    assert.equal(queued.image.prompt, failed.image.prompt)
+    assert.deepEqual((await store.plan(other)).choices, other.choices)
+    await assert.rejects(store.save({ ...legacyRun, state: 'queued' }), { code: 'precondition_failed' })
+    await a.click('[data-do=refresh]')
+    await a.p.locator(item).filter({ hasText: '等待执行' }).waitFor()
+    await a.click(item + ' [data-do=trace]')
+    await a.p.locator(modal + ' .dl-watch').getByText(/自动更新中/).waitFor()
+    await b.p.locator(item).filter({ hasText: '等待执行' }).waitFor()
+    await b.click(item + ' [data-do=outputs]')
+    await b.p.locator(modal + ' .dl-watch').getByText(/自动更新中/).waitFor()
+    await b.p.locator('[data-part]').selectOption({ label: '配方 JSON' })
+    await b.p.locator('.dl-text').evaluate((el) => el.setSelectionRange(12, 25))
+    b.state.offline = true
+    await b.click('[data-check]')
+    await b.p.locator(modal + ' .dl-watch.stale').waitFor()
+    await b.p.screenshot({ path: 'test-results/daily-offline-mobile.png' })
+    assert(await b.fit())
+    await withWorker(endpoint, token, appSession, assertion, async (log) => {
+      assert.match(log, /second,caption,notify/)
+      assert.doesNotMatch(log, /vary|fixture failure/)
+    }, 'recover')
+    const [fixed] = await store.runs(other)
+    assert.equal(fixed.state, 'done', fixed.error)
+    assert.equal(fixed.image.id, failed.image.id)
+    assert.equal(fixed.delivery, 'sent')
+    assert.equal(fixed.calls.render.actual, 'second@cloud')
+    assert.equal(fixed.image.output.resource.kind, 'named_object')
+    assert(!Object.hasOwn(fixed.image.output, 'ref'))
+    assert(!fixed.timeline.some((e) => e.state === 'interrupted'))
+    assert.equal(fixed.timeline.find((e) => e.state === 'failed').call.taskId, 't-daily-timeout')
+    b.state.offline = false
+    await b.wake()
+    await b.p.locator(modal + ' .dl-watch').getByText(/已保存到我的系列/).waitFor({ timeout: 11000 })
+    assert.equal(await b.p.locator('[data-part]').inputValue(), '配方 JSON')
+    assert.deepEqual(await b.p.locator('.dl-text').evaluate((el) => [el.selectionStart, el.selectionEnd]), [
+      12,
+      25,
+    ])
+    await b.click('[data-pane=trace]')
+    await b.p.locator('.dl-trace').getByText('发送通知 · 完成').waitFor()
+    await b.click('[data-copy-trace]')
+    assert.match(await b.p.evaluate(() => navigator.clipboard.readText()), /second@cloud/)
+    await b.p.screenshot({ path: 'test-results/daily-complete-mobile.png' })
+    assert(await b.fit())
+    await b.p.keyboard.press('Escape')
+    await b.p.locator(item + ' [data-open]').waitFor()
+    console.log('PASS OOD reconnect, copy updated history, selection and saved work after closing panel')
+    const work = await store.entry(fixed.image.id)
+    assert.equal(work.picture.actual, 'second@cloud')
+    await api.remote.verifyPicture(work)
+    await a.p.locator(modal + ' .dl-watch.complete').waitFor({ timeout: 12000 })
+    await a.p.locator(modal + ' .dl-trace').getByText('发送通知 · 完成').waitFor()
+    await a.p.screenshot({ path: 'test-results/daily-recovered.png' })
+    await a.p.keyboard.press('Escape')
+    await a.p.locator(item + ' [data-do=copy]').waitFor()
+    await a.click(item + ' [data-do=outputs]')
+    await a.p.locator('[data-part]').selectOption({ label: '候选文案 2' })
+    await a.click('[data-copy-part]')
+    assert.equal(await a.p.evaluate(() => navigator.clipboard.readText()), fixed.captions[1])
+    await a.click(modal + ' [data-pane=trace]')
+    await a.click(modal + ' [data-copy-trace]')
+    const history = await a.p.evaluate(() => navigator.clipboard.readText())
+    assert.match(history, /旧记录未保存分步时间/)
+    assert.match(history, /aicc-older/)
+    assert.match(history, /实际模型 · second@cloud/)
+    assert.match(history, /已知 420 tokens · 1 次未上报/)
+    assert.match(history, /发送通知 · 完成/)
+    console.log(
+      'PASS image timeout, failure notice, copy, v1 recovery, temporary model, OOD, caption and success notice',
+    )
   })
 }

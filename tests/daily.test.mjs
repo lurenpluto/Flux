@@ -2,18 +2,24 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   atLimit,
+  canChangeModel,
   canRetry,
   createPlan,
   due,
   localTime,
+  meteredCalls,
   newRun,
+  paintChoice,
   planKey,
   retryRun,
   runKey,
+  timeline,
 } from '../web/daily.js'
 import { initial } from '../web/preferences.js'
 import { start } from '../web/recipe.js'
-import { worker } from '../service/runner.js'
+import { modelError } from '../web/aicc.js'
+import { outputs } from '../web/daily-review.js'
+import { notice, worker } from '../service/runner.js'
 
 const origin = 'jobj:' + 'a'.repeat(64)
 const ref = (version) => ({ version, obj_id: 'jobj:' + String(version).padStart(64, '0') })
@@ -116,7 +122,8 @@ function fixture(patch = {}) {
     },
   }
   const notify = async (p, r) => {
-    calls.push({ stage: 'notify', key: r.id })
+    const payload = notice(p, r, 'alice', 'test.example')
+    calls.push({ stage: r.state === 'failed' ? 'failure' : 'notify', key: payload.idempotency_key, payload })
   }
   const tick = (n = 0, deliver = notify) => worker(api, deliver, { ...opts, now: () => opts.now() + n * day })()
   async function retry() {
@@ -194,7 +201,7 @@ test('只重试失败步骤，已写入的原图、文案不重复生成，通�
     throw Error('NOTIFY_DISABLED')
   })
   assert.equal((await f.daily.runs())[0].delivery, 'disabled')
-  assert.deepEqual(f.calls.map((c) => c.stage), ['vary', 'image', 'caption'])
+  assert.deepEqual(f.calls.map((c) => c.stage), ['vary', 'image', 'failure', 'caption'])
 })
 
 test('原图已提交而保存响应丢失，重启后按作品 ID 核对并继续', async () => {
@@ -257,7 +264,7 @@ test('恢复时不补跑错过的创作日，也不能通过手动入队越过�
   const [missed] = await f.daily.runs()
   assert.equal(missed.state, 'failed')
   assert.equal(canRetry(f.p, missed, '2026-12-22'), false)
-  assert.equal(f.calls.length, 0)
+  assert.deepEqual(f.calls.map((c) => c.stage), ['failure'])
   await f.tick(1)
   await f.daily.save(newRun(f.p, '2026-12-23'))
   await f.tick(2)
@@ -280,4 +287,171 @@ test('文本请求结果未知时复用幂等键，模型返回无效内容后�
   const [bad] = await f.daily.runs()
   assert.equal(bad.terminal, true)
   assert.notEqual(retryRun(bad).varyKey, bad.varyKey)
+})
+
+function rejectImage(f) {
+  const paint = f.api.paint
+  f.api.paint = async (batch, item, report, save) => {
+    item.sent = true
+    item.taskId = 'first-render'
+    report({ taskId: item.taskId, actual: 'original@camera' })
+    await save()
+    throw Object.assign(Error('生成失败（provider_error）'), {
+      terminal: true,
+      diagnostic: { code: 'provider_error', message: 'HTTP request timed out after 600s', retriable: true },
+    })
+  }
+  return paint
+}
+
+test('记录每一步的起止时间和错误，先持久化失败再通知，重启无重复推送', async () => {
+  const f = fixture()
+  rejectImage(f)
+  let clock = epoch + 3600000
+  const tick = worker(f.api, async (p, r) => {
+    const stored = (await f.daily.runs())[0]
+    assert.equal(stored.state, 'failed')
+    assert.equal(stored.timeline.at(-1).notice, 'pending')
+    await f.notify(p, r)
+  }, { now: () => clock += 500 })
+  await tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.schema, 'flux.run.v2')
+  assert.deepEqual(r.timeline.map((e) => e.step), ['source', 'vary', 'render'])
+  assert(r.timeline.every((e) => e.end > e.start))
+  assert.equal(r.timeline.at(-1).diagnostic.code, 'provider_error')
+  assert.equal(r.timeline.at(-1).notice, 'sent')
+  const first = f.calls.at(-1)
+  assert.equal(first.stage, 'failure')
+  assert.match(first.payload.prompt.message, /生成图片失败.*衍生配方/)
+  assert(!JSON.stringify(first.payload).includes('600s'))
+  assert.equal(first.payload.to_user, 'alice')
+  assert.equal(first.payload.source.link, 'https://flux.test.example/?daily=' + r.image.id)
+  assert.notEqual(first.key, notice(f.p, { ...r, state: 'done' }, 'alice', 'test.example').idempotency_key)
+  await f.tick()
+  assert.equal(f.calls.filter((c) => c.stage === 'failure').length, 1)
+  await f.daily.save({ ...r, timeline: r.timeline.map((e) => e.notice ? { ...e, notice: 'pending' } : e) })
+  await f.tick()
+  assert.equal(f.calls.at(-1).key, first.key)
+  assert.equal(f.calls.filter((c) => c.stage === 'vary').length, 1)
+})
+
+test('失败通知遵守静默计划和系统开关，投递异常保留原始错误，不递归通知', async () => {
+  for (const expected of ['disabled', 'failed', undefined]) {
+    const f = fixture({ notify: !!expected })
+    rejectImage(f)
+    let count = 0
+    await f.tick(0, async () => {
+      count++
+      throw Error(expected === 'disabled' ? 'NOTIFY_DISABLED' : 'offline')
+    })
+    await f.tick()
+    const [r] = await f.daily.runs()
+    assert.equal(count, expected ? 1 : 0)
+    assert.equal(r.timeline.at(-1).notice, expected)
+    assert.equal(r.step, 'render')
+    assert.match(r.error, /provider_error/)
+    assert.equal(r.timeline.at(-1).diagnostic.retriable, true)
+    assert.equal(f.calls.filter((c) => c.stage === 'failure').length, 0)
+  }
+})
+
+test('换模型只重试生图，保留 Skill、提示词和失败历史，不修改明日计划', async () => {
+  const f = fixture()
+  const paint = rejectImage(f)
+  await f.tick()
+  const [r] = await f.daily.runs()
+  const original = structuredClone(f.p.choices)
+  assert(canChangeModel(r))
+  assert.throws(() => retryRun(r, epoch, 'bogus'))
+  const retry = retryRun(r, epoch, 'new@local')
+  assert.equal(retry.image.prompt, r.image.prompt)
+  assert.notEqual(retry.image.key, r.image.key)
+  assert.equal(retry.image.id, r.image.id)
+  assert.equal(r.image.taskId, 'first-render')
+  assert(!retry.calls.render)
+  assert.throws(
+    () => paintChoice({ choices: { paint: { ...initial(), policy: { local_only: true } } } }, retry),
+    /本地/,
+  )
+  await f.daily.save(retry)
+  const models = []
+  f.api.paint = async (batch, item, report, save) => {
+    models.push(batch.choice.model)
+    assert.equal(batch.choice.skill.name, '小诗')
+    if (models.length === 1) assert.equal(item.prompt, r.image.prompt)
+    report({ taskId: 'success-render', actual: batch.choice.model || 'default@local' })
+    return paint(batch, item, report, save)
+  }
+  await f.tick()
+  const [done] = await f.daily.runs()
+  assert.equal(done.state, 'done')
+  assert.deepEqual(done.timeline.filter((e) => e.step === 'render').map((e) => e.state), ['failed', 'done'])
+  assert.equal(meteredCalls(done).length, 4)
+  assert.deepEqual(f.p.choices, original)
+  assert.equal(f.calls.filter((c) => c.stage === 'vary').length, 1)
+  assert.equal(done.delivery, 'sent')
+  assert.equal(done.captions.length, 3)
+  assert.equal(done.captions[0], done.caption)
+  await f.tick(1)
+  assert.deepEqual(models, ['new@local', undefined])
+})
+
+test('旧版失败记录可复制中间结果并升级重试，拒绝给未确认的请求换模型', async () => {
+  const f = fixture()
+  rejectImage(f)
+  await f.tick()
+  const [r] = await f.daily.runs()
+  const old = structuredClone(r)
+  for (const k of ['timeline', 'negative', 'aspect', 'paintStage']) delete old[k]
+  old.schema = 'flux.run.v1'
+  assert.equal(runKey(old), runKey(r))
+  assert.equal(timeline(old).at(-1).start, undefined)
+  const entries = Object.fromEntries(outputs(f.p, old, f.row.recipe).map((x) => [x.label, x.text]))
+  assert.equal(entries.生图提示词, r.image.prompt)
+  assert.equal(entries['不含 Skill 的提示词'], r.image.positive)
+  assert.match(entries.衍生指令, /补充光色/)
+  assert.match(entries.衍生配方, /茶杯里的白雾/)
+  assert.equal(entries.负面提示词, r.negative)
+  assert.deepEqual(JSON.parse(entries['配方 JSON']).fields, r.fields)
+  const next = retryRun(old, epoch, 'alt@local')
+  assert.equal(next.schema, 'flux.run.v2')
+  assert.equal(next.timeline.at(-1).call.taskId, 'first-render')
+  assert.equal(old.schema, 'flux.run.v1')
+  const unknown = { ...old, terminal: false }
+  assert(!canChangeModel(unknown))
+  assert(!canChangeModel({ ...old, image: { ...old.image, output: { resource: {} } } }))
+  assert.throws(() => retryRun(unknown, epoch, 'alt@local'))
+  assert.equal(retryRun(unknown).image.key, r.image.key)
+  assert.throws(() => runKey({ ...next, schema: 'flux.run.v3' }))
+  assert.throws(() => runKey({ ...next, timeline: [{}] }))
+})
+
+test('模型诊断只保留有限字段，去除凭据、地址与请求内容', () => {
+  const details = { http_status: 504, request_id: 'aicc-1234', prompt: 'secret', api_key: 'secret' }
+  const err = modelError({
+    code: 'provider_error',
+    message: 'timeout at https://foo.test/x?key=secret Authorization: Bearer secret',
+    detail: { details, retriable: true },
+  })
+  assert.deepEqual(err, {
+    code: 'provider_error',
+    message: 'timeout at [已隐藏]',
+    requestId: 'aicc-1234',
+    http: 504,
+    retriable: true,
+  })
+  for (
+    const message of [
+      'API_KEY: secret',
+      'Bearer secret',
+      'failed {"content":"secret"}',
+      'sk-secret',
+      'Cookie: secret',
+      'Prompt: secret',
+      'first line\nsecret',
+    ]
+  ) {
+    assert(!JSON.stringify(modelError({ message })).includes('secret'))
+  }
 })
