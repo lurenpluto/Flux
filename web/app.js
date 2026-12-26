@@ -19,7 +19,7 @@ const popup = $('#popup')
 const settingsDialog = $('#settings')
 let painter, films, daily
 const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
-const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open
+const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
@@ -328,10 +328,13 @@ function modalTask(task, seed) {
     d,
     os,
     task,
-    (next, usage) => {
+    async (next, usage) => {
       if (
         original !== d &&
-        !globalThis.confirm('创作台已更新。要将这次 AI 结果作为新版本打开吗？当前配方可从历史中恢复。')
+        !await ui.ask(
+          '创作台已更新', '打开新版本', '要将这次 AI 结果作为新版本打开吗？当前配方可从历史中恢复。',
+          { glyph: 'history' },
+        )
       ) return false
       update(inherit(next, original, usage), true, true, '', origin)
       return true
@@ -405,7 +408,7 @@ const actions = {
   bookmark: (b) => toggleStar(byId(b.dataset.id)),
   remove: (b) => {
     const r = byId(b.dataset.id)
-    ui.remove(r, os.user, () => {
+    return ui.remove(r, os.user, () => {
       drop(r.id)
       if (series && !records.some((t) => t.kind === 'series' && t.name === series)) series = ''
       showLibrary(tab, records, series, filter, os.user, os.usage)

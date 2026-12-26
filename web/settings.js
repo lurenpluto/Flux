@@ -1,4 +1,5 @@
 import { capabilities, noVideoModels } from './video.js'
+import { ask } from './dialogs.js'
 import { $, pressed } from './view.js'
 import { icon } from './icons.js'
 import {
@@ -101,8 +102,13 @@ export function openSettings(os, first, read, commit, onSaved, planStages) {
     mobile.value = stage
     save.disabled = !dirty.length
   }
-  function dismiss() {
-    if (!saving && (!edits().length || globalThis.confirm('放弃尚未保存的 AI 设置吗？'))) dialog.close()
+  async function dismiss() {
+    if (saving) return
+    if (edits().length && !await ask(
+      '放弃 AI 设置修改？', '放弃修改', '本次未保存的模型、策略和 Skill 修改都将丢失。',
+      { glyph: 'settings', danger: true },
+    )) return
+    dialog.close()
   }
   dialog.oncancel = (e) => {
     e.preventDefault()
@@ -153,11 +159,14 @@ export function openSettings(os, first, read, commit, onSaved, planStages) {
     const result = get('#route-result')
     let request = 0
     const choice = draft[k]
-    const choose = (mode) => {
+    const choose = async (mode) => {
       if (mode === choice.mode) return
       if (
         mode === 'model' && choice.policy.local_only &&
-        !globalThis.confirm('直接指定模型将取消「仅本地模型」限制。要切换吗？')
+        !await ask(
+          '取消「仅本地模型」限制？', '切换模式', '直接指定模型后，这一步可能将内容发送给外部模型。',
+          { glyph: 'unlock' },
+        )
       ) return
       const previous = options[k]
       if (choice.mode !== 'model') previous.policy = choice.policy
@@ -462,9 +471,12 @@ function skillEditor(os, stage, draft, panel, update, warn) {
     }
   }
   show()
-  function accept(skill) {
+  async function accept(skill) {
     if (!root.closest('dialog[open]')) return
-    if (choice.skill?.text && !globalThis.confirm('用导入的手册替换这一步的 Skill 正文吗？')) return
+    if (choice.skill?.text && !await ask(
+      '替换当前 Skill？', '导入并替换', '将用「' + skill.name + '」替换这一步的 Skill 名称和正文。',
+      { glyph: 'book' },
+    )) return
     choice.skill = skill
     show()
     update()
@@ -480,7 +492,7 @@ function skillEditor(os, stage, draft, panel, update, warn) {
     try {
       if (file.size > 128 * 1024) throw Error('请选择 128 KB 以内的 Markdown 或纯文本手册')
       const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
-      accept(parseSkill(content, file.name.replace(/\.(md|txt)$/i, '')))
+      await accept(parseSkill(content, file.name.replace(/\.(md|txt)$/i, '')))
     } catch (e) {
       if (root.isConnected) warn(e.message)
     }
@@ -537,7 +549,7 @@ function skillEditor(os, stage, draft, panel, update, warn) {
             agent.disabled = select.disabled = read.disabled = true
             try {
               const skill = await list[Number(select.value)].read()
-              if (select.isConnected) accept(skill)
+              if (select.isConnected) await accept(skill)
             } catch (e) {
               message.textContent = '未能导入手册。' + (e.message || '请检查读取权限。')
             } finally {

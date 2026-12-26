@@ -214,7 +214,7 @@ async function execute(api, current, r, runs, notify, now) {
     r.work = saved.rev.obj_id
     if (!r.archive) {
       try {
-        r.archive = await remote.archivePicture(saved, r.day)
+        r.archive = await remote.archiveMedia(saved, r.day)
         delete r.archiveError
       } catch (e) {
         if (e.halt) throw e

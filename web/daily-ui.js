@@ -1,4 +1,5 @@
 import { dailyReview, errorTitle, noticeStatus, retryTitle } from './daily-review.js'
+import { ask } from './dialogs.js'
 import { openSettings } from './settings.js'
 import { usageLabel } from './usage.js'
 import {
@@ -224,9 +225,15 @@ function editor({ rows, row, store, preference, created, os, current }) {
       if (!current && !nextDay(p, [])) throw Error('结束日期前没有可执行的创作日，请调整时间或星期')
       if (p.audience !== 'manual' && current?.grant !== p.grant) {
         if (
-          !confirm(
-            '启用 HomeStation 自动发布（' + audiences[p.audience] +
-              '）？每次新创作成功后，原图与第一条 AI 文案会直接发出，包括立即创作和重试。已发布的动态需在 HomeStation 管理。',
+          !await ask(
+            '开启自动发布？',
+            '开启并保存',
+            '每次创作完成后，原图和第一条 AI 文案会直接发布到 HomeStation，包括立即创作和重试生成的作品。',
+            {
+              glyph: 'share',
+              detail: '可见范围 · ' + audiences[p.audience],
+              note: '已发出的动态需要在 HomeStation 中管理。',
+            },
           )
         ) return
         await os.stationReady()
@@ -315,7 +322,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       ${r.publishSkipped ? '<span class="sub">发布授权已更改，未继续发布</span>' : ''}
       ${r.caption ? `<p class="dl-caption">${esc(r.caption)}</p>` : ''}
       ${r.error ? `<p class="dl-error">${esc(errorTitle(r))}</p>` : ''}
-      ${r.archiveError ? '<p class="sub">保存时未能更新图片目录，可在「我的系列」中整理历史图片。</p>' : ''}
+      ${r.archiveError ? '<p class="sub">保存时未能更新图片目录，可在「我的系列」中整理作品目录。</p>' : ''}
       ${r.work && !canOpen ? '<p class="sub">作品尚未同步或已移除</p>' : ''}
       <div class="dl-ops">${canOpen ? action('share', r.publication ? '再次分享' : '分享', 'share') : ''}${
       r.caption ? action('copy', '复制文案', 'copy') : ''
@@ -396,12 +403,26 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
   let organizing = false
   async function archive(b, series = '') {
     if (organizing) return
-    const rows = records().filter((r) => r.picture && r.file && (!series || r.name === series))
-    if (!rows.length) return toast('请先同步系列图片，解决冲突后再整理')
+    const rows = [...library.rows.values()].filter((r) =>
+      !r.deleted && (r.picture || r.video || r.recipe?.photo) &&
+      (!series || (r.kind === 'series' && r.name === series)) &&
+      r.rev && !r.pending && !library.conflicts.has(r.id)
+    )
+    if (!rows.length) return toast('请先同步作品，解决冲突后再整理')
+    const count = rows.filter((r) => r.file).length
+    const scope = series ? '系列「' + series + '」' : '所有系列、草稿与历史记录'
     if (
-      !confirm(
-        '将 ' + rows.length +
-          ' 张已同步原图整理到「我的文件 → Apps → Flux → assets → Pictures」？缺少的文件会重新出现，不会覆盖同名文件或调用 AI。',
+      !await ask(
+        '整理作品目录',
+        '开始整理',
+        '将整理' + scope + '中的素材，补齐缺少的图片和视频，不覆盖同名文件。',
+        {
+          glyph: 'gallery',
+          detail: '已同步作品 · ' + count +
+            ' 件\n我的文件 → Apps → Flux → assets\n原图存入 Pictures，视频存入 Videos。',
+          note:
+            '请先刷新其他设备上的 Flux。参考图、封面和创作原件会移入应用数据，校验通过后才移除旧目录项。卸载时请保留应用数据。',
+        },
       )
     ) return
     const title = b.innerHTML
@@ -413,19 +434,25 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         if (series && p.name !== series) continue
         for (const r of await store.runs(p)) days.set(r.image.id, r.day)
       }
-      let failed = 0, count = 0
+      let failed = 0, done = 0, moved = 0, index = 0, quota = false
       for (const row of rows) {
-        b.textContent = '整理中 ' + (++count) + ' / ' + rows.length
+        b.textContent = '整理中 ' + (++index) + ' / ' + rows.length
         try {
-          await os.remote.archivePicture(row, days.get(row.id) ?? new Date(row.date).toISOString().slice(0, 10))
+          const day = row.file ? days.get(row.id) ?? new Date(row.date).toISOString().slice(0, 10) : undefined
+          moved += await os.remote.organize(row, day)
+          if (row.file) done++
         } catch (e) {
           if (e.halt) throw e
+          quota ||= e.code === 'quota_exceeded' || e.errorCode === 'quota_exceeded'
           failed++
         }
       }
       toast(
-        '图片目录已核对 ' + (rows.length - failed) + ' 张' +
-          (failed ? '，' + failed + ' 张未完成，请同步后重试' : ''),
+        '已核对 ' + done + ' 件作品' + (moved ? '，整理 ' + moved + ' 个旧文件' : '') +
+          (failed
+            ? '，' + failed + ' 项未完成。' +
+              (quota ? '应用空间不足，旧文件已保留' : '请核对目录冲突并同步后重试')
+            : ''),
       )
     } finally {
       organizing = b.disabled = false
@@ -450,7 +477,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         <div class="dl-count"><h2>我的计划</h2>${cards.length} 个计划 · 今天已生成 ${completed.length} 幅</div>
         <div class="dl-cards">${cards.map(card).join('')}</div>
         <div class="dl-files"><span>原图自动保存到「我的文件」<small>Apps / Flux / assets / Pictures</small></span>${
-          records().some((r) => r.picture) ? action('archive', '整理历史图片', 'gallery') : ''
+          records().some((r) => r.picture) ? action('archive', '整理作品目录', 'gallery') : ''
         }</div>`
         : `<section class="dl-invite paper">
           <div><span class="dl-symbol">${icon('loop')}</span><h2>每天，等一幅新画</h2>
@@ -546,7 +573,12 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     }
     if (name === 'end') {
       if (
-        !confirm('结束这个计划？已提交的 AI 任务可能继续计费。保留已保存的作品和记录，结束后无法恢复计划。')
+        !await ask(
+          '结束创作计划？',
+          '结束计划',
+          '结束后无法恢复「' + p.name + '」。已保存的作品和记录会保留。',
+          { glyph: 'loop', danger: true, note: '已提交的 AI 任务可能继续计费。' },
+        )
       ) return
       await store.save({ ...p, status: 'ended', reason: '' })
     }
@@ -563,7 +595,15 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     if (name === 'now') {
       const day = today(p)
       const auto = p.grant ? '完成后自动发布到 HomeStation（' + audiences[p.audience] + '）。' : ''
-      if (!confirm('立即生成今天的一幅作品？会调用 AI 并可能计费，占用今天的创作次数。' + auto)) return
+      if (
+        !await ask(
+          '立即创作？',
+          '立即创作',
+          '为「' + p.name + '」生成一幅作品，占用今天的创作次数。',
+          { glyph: 'spark', detail: auto, note: '会调用 AI，可能产生费用。' },
+        )
+      ) return
+      if (day !== today(p)) throw Error('创作日期已变化，请重新确认')
       if ((await store.plan(p))?.rev.obj_id !== p.rev.obj_id) throw Error('计划已更新，请重新确认设置')
       if (atLimit(p, runs, day) || p.end && p.end < day) throw Error('已达到计划上限或结束日期')
       await store.save(newRun(p, day))

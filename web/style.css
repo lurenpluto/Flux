@@ -1217,6 +1217,58 @@ body:has(dialog[open]) {
 .modal-head h2 {
   font-size: 20px;
 }
+#decision {
+  width: min(92vw,460px);
+  overflow-wrap: anywhere;
+}
+#decision .modal-head {
+  margin-bottom: 14px;
+  gap: 10px;
+}
+#decision-title {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 18px;
+  line-height: 1.4;
+}
+#decision-title svg {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  border-radius: 11px;
+  background: var(--tint);
+  color: var(--accent);
+}
+#decision-copy {
+  display: grid;
+  gap: 12px;
+  color: #494a44;
+  line-height: 1.7;
+}
+#decision-detail {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  white-space: pre-line;
+}
+#decision .modal-actions {
+  margin-top: 22px;
+}
+#decision.danger #decision-title svg {
+  background: #fff0ee;
+  color: #b52f29;
+}
+#decision.danger .primary {
+  background: #bc392f;
+  border-color: transparent;
+}
+#decision.danger .primary:hover {
+  background: #a32b24;
+}
 dialog.full {
   width: fit-content;
   max-width: 95vw;

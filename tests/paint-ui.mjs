@@ -110,13 +110,14 @@ export async function paintUI(a, b, output, scope) {
     await el('#paint [data-plan]').filter({ hasText: newer }).waitFor()
   }
   const acceptRetry = async (index) => {
-    let prompt = ''
-    p.once('dialog', (d) => {
-      prompt = d.message()
-      return d.accept()
-    })
-    await click('[data-retry="' + index + '"]')
-    assert(prompt.includes(newer))
+    const button = '[data-retry="' + index + '"]'
+    const before = (await calls()).length
+    await click(button)
+    assert((await el('#decision').innerText()).includes(newer))
+    await click('#decision .btn[value=cancel]')
+    assert.equal((await calls()).length, before)
+    await click(button)
+    await click('#decision [value=accept]')
   }
   await p.evaluate(mockImages, output)
   await click('nav [data-tab=studio]')

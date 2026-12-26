@@ -183,6 +183,7 @@ export async function probe() {
     const [file, marker] of [
       ['', 'Flux · 灵感画室'],
       ['app.js', 'showPicture'],
+      ['dialogs.js', 'decision-title'],
       ['runtime.json', 'scheduler'],
       ['daily.js', 'flux.run.v3'],
       ['daily-ui.js', 'captionNotes'],
@@ -202,7 +203,8 @@ export async function probe() {
       ['station.js', 'publish.create'],
       ['media.js', 'flux.receipts.v1'],
       ['preferences.js', 'image.txt2img'],
-      ['objects.js', 'archivePicture'],
+      ['objects.js', 'archiveMedia'],
+      ['objects.js', 'media/v1/'],
       ['library.js', 'reconcile'],
       ['sdk/browser.mjs', 'createSDKModule'],
     ]

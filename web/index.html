@@ -119,6 +119,23 @@
   <p id="error" role="alert" hidden></p>
 </dialog>
 <dialog id="settings" aria-labelledby="settings-title"></dialog>
+<dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-copy" closedby="any">
+  <form method="dialog">
+    <div class="line modal-head">
+      <h2 id="decision-title"></h2>
+      <button class="icon" value="cancel" aria-label="关闭确认框"><i data-i="x"></i></button>
+    </div>
+    <div id="decision-copy">
+      <p id="decision-message"></p>
+      <p id="decision-detail" hidden></p>
+      <p id="decision-note" class="sub" hidden></p>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" value="cancel" autofocus>取消</button>
+      <button class="btn primary" value="accept"></button>
+    </div>
+  </form>
+</dialog>
 <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/avif" hidden>
 <input id="json" type="file" accept=".json,application/json" hidden>
 <button hidden id="aiDock" data-act="reopen"><i data-i="spark"></i><span></span><i data-i="next"></i></button>

@@ -1,4 +1,4 @@
-import { copy } from './dialogs.js'
+import { ask, copy } from './dialogs.js'
 import { icon } from './icons.js'
 import { $, callDetails, esc, pressed } from './view.js'
 import { breakdown, usageLabel } from './usage.js'
@@ -197,9 +197,11 @@ export async function renderer(context) {
     }
     if (mode) {
       mode.onchange = arrange
-      get('[data-plan-story]').onclick = () => {
+      get('[data-plan-story]').onclick = async () => {
         if (!$('#aiDock').hidden) return warn('已有 AI 创作结果或任务，请先处理后再规划分镜。')
-        if (drafts.size && !globalThis.confirm('改用 AI 编排将替换本次手写的分镜说明，继续吗？')) return
+        if (drafts.size && !await ask(
+          '改用 AI 编排？', '改用 AI 编排', '你手写的分镜说明将被替换。', { glyph: 'story' },
+        )) return
         const outline = base.value !== generate(d) ? base.value : d.idea
         if (outline.length > 1000) return warn('请把故事经过精简到 1000 字以内。')
         dialog.close()
@@ -380,17 +382,18 @@ export async function renderer(context) {
       el.onclick = () => run([batch.items[Number(el.dataset.take)]])
     }
     for (const el of dialog.querySelectorAll('[data-retry]')) {
-      el.onclick = () => {
+      el.onclick = async () => {
         const item = batch.items[Number(el.dataset.retry)]
         const choice = preference(stage)
-        if (
-          item.sent && !globalThis.confirm(
-            '将按当前' + stages[stage].title + '设置重新生成。\n上次 · ' +
-              (item.actual || item.selected || describe(item.choice ?? batch.choice)) +
-              '\n本次 · ' + describe(choice) +
-              '\n会再次调用模型，可能再次收费。只找回原图请取消并选择取回结果。确认重新生成吗？',
-          )
-        ) return
+        if (item.sent && !await ask(
+          '重新生成图片？', '重新生成', '将按当前' + stages[stage].title + '设置再次调用模型，可能再次收费。',
+          {
+            glyph: 'roll',
+            detail: '上次 · ' + (item.actual || item.selected || describe(item.choice ?? batch.choice)) +
+              '\n本次 · ' + describe(choice),
+            note: '如需找回上次生成的原图，请取消并选择「取回结果」。',
+          },
+        )) return
         if (item.sent) {
           retries.push(os.usage.read(item))
           if (!item.taskId) os.usage.clear(item)
@@ -421,10 +424,10 @@ export async function renderer(context) {
       tick()
     } else {
       get('[data-finish]').onclick = async () => {
-        if (
-          !complete() &&
-          !globalThis.confirm('结束本组并清除本机进度？已保存的作品会保留，已提交给系统的任务可能仍会计费。')
-        ) return
+        if (!complete() && !await ask(
+          '结束本组生成？', '结束本组', '本机进度会清除，已保存的作品会保留。',
+          { glyph: 'image', danger: true, note: '已提交给系统的任务可能仍会计费。' },
+        )) return
         try {
           if (!complete()) await db.keepRender(null)
           batch = null

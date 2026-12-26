@@ -1,6 +1,6 @@
 # Flux 灵感画室
 
-Flux 是面向 BuckyOS 的灵感画室。从场景、参考图或一句话开始，编排图片、循环动画和短视频的提示词。可以用 AICC 生成分镜、单图和系列图，按选图写文案，再分享到 HomeStation。接入视频模型后还可用分镜制作短视频。Flux 以 BuckyOS Script App 在 OOD 上持续创作，支持查看中间结果、接收失败通知和临时换模型重试。0.4.3 支持直接编辑已有计划、指定每日文案要点和按计划自动发布到 HomeStation。生成的原图也能在「我的文件」按系列和月份查看。
+Flux 是面向 BuckyOS 的灵感画室。从场景、参考图或一句话开始，编排图片、循环动画和短视频的提示词。可以用 AICC 生成分镜、单图和系列图，按选图写文案，再分享到 HomeStation。接入视频模型后还可用分镜制作短视频。Flux 以 BuckyOS Script App 在 OOD 上持续创作，支持查看中间结果、接收失败通知和临时换模型重试。支持直接编辑已有计划、指定每日文案要点和按计划自动发布到 HomeStation。生成的图片和视频按系列、月份归档到「我的文件」。0.4.5 将操作确认统一放在 Flux 页面内，点「取消」或按 Esc 可回到原来的编辑界面。
 
 ## 第一次创作
 
@@ -28,9 +28,14 @@ Flux 是面向 BuckyOS 的灵感画室。从场景、参考图或一句话开始
 
 自动模式会直接发布原图与第一条 AI 文案，不经过审稿，不列入 Zone 动态。请留意生成内容和图片元数据的隐私。文案失败不会发帖，发帖失败可以单独重试。发布结果不明确时优先查看 HomeStation，避免另外手动再发。关闭自动发布或切换范围后，旧任务不会再提交新帖。已送出的请求可能完成，撤回或更改已发布动态请在 HomeStation 操作。受限会话或无原图读取权限时，仍可保留系列和文案。
 
-### 在系统中查看原图
+### 在系统中查找和备份成品
 
-在「我的文件 → Apps → Flux → assets → Pictures」按系列名和月份查找。持续创作使用计划当地日期，手动生图使用作品创建时的 UTC 日期。原图成功同步后自动整理，不包括参考图、预览图和视频。点「我的系列」或「持续创作」里的「整理历史图片」可以补齐旧图。在某个系列里操作只整理该系列。删除 Pictures 中的目录项不会移除系列作品，整理时会重新出现。移除系列作品也不会清除已归档的图片。
+在「我的文件 → Apps → Flux → assets」中，`Pictures` 存放原图，`Videos` 存放视频原片。打开系列名、月份即可看到对应的作品。手动创作使用作品创建时的 UTC 日期，持续创作使用计划当地日期。备份成品时选择这两个目录。配方、提示词、参考图和计划还需要保留 Flux 的 OOD 数据。
+
+- 升级后先刷新各设备的 Flux。打开「我的系列 → 整理作品目录」可处理所有系列和关联的历史、草稿。进入单个系列再点，只整理该系列。整理会补回缺失的成品，遇到同名且内容不同的文件会跳过。整个过程不调用 AI。
+- 新素材默认由 Flux 在应用数据中管理。旧的 `images`、`renders`、`videos` 仍可读取，确认整理后才会对已同步记录逐项校验并移除旧目录项。中断后可重新整理。未匹配、未同步或未通过校验的旧文件可能继续显示，请勿手动清空。
+- 应用空间不足时，新素材可保存在 `assets/Resources`。这里可能含有配方依赖的参考图等原件，请勿当缓存删除。卸载后还要继续创作时，请选择保留应用数据。
+- 「我的文档 → 图片」的统一目录及应用授权需求已提到 [BuckyOS #972](https://github.com/buckyos/buckyos/issues/972)。当前归档在 Flux 的文件目录内，Luz 不会因此自动获得访问权。
 
 后台使用自带的 Script App 服务。验证方法、运行边界和待确认项见 [持续创作验证记录](docs/continuous.md)，对象格式见 [存储说明](docs/storage.md)。
 
@@ -150,7 +155,7 @@ npm run pack:ood
 npm run deploy
 ```
 
-已有本次打好的 `dapp_dist/flux-0.4.3.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 构建、打包和安装。未签名开发包沿用原应用身份、三个桶、单个 script 子包和可选的本人通知写权限 `msg-center/notify`。部署不发布到仓库。要额外验证 Workflow 单次任务，请用 `npm run deploy:verify`（Node.js 22.18+），无需先单独部署。
+已有本次打好的 `dapp_dist/flux-0.4.5.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 构建、打包和安装。未签名开发包沿用原应用身份、三个桶、单个 script 子包和可选的本人通知写权限 `msg-center/notify`。部署不发布到仓库。要额外验证 Workflow 单次任务，请用 `npm run deploy:verify`（Node.js 22.18+），无需先单独部署。
 
 部署脚本在终端隐藏输入密码，向本机 Verify Hub 申请 10 分钟的 Control Panel 会话。临时会话文件放在 `.local/` 下权限受限的临时目录中，结束时清理。预检会比对应用身份、所有者、安装计划、包内容和权限。安装后检查目标版本和摘要，再经本机 HTTPS 网关检查首页、脚本、SDK、运行版本和计划扫描状态，打印实际访问地址。可用 `npm run probe` 单独检查。未确认就绪时先检查 BuckyOS 中的安装任务，避免重复提交。
 
@@ -170,7 +175,7 @@ node tests/homestation.mjs
 node scripts/deploy-ood.mjs --check
 ```
 
-开发服务器只监听 `http://127.0.0.1:5178`，修改代码后重新构建并刷新。回环地址启用本地模式，不会尝试取得 BuckyOS 会话。UI 测试复用相邻 BuckyOS Desktop 的 Playwright 和本机 Chromium。可通过 FLUX_PLAYWRIGHT 指向已安装的 Playwright 模块目录，通过 FLUX_CHROMIUM 指向浏览器可执行文件。测试截图在 test-results 下。`npm run test:storage` 使用本机 `nfs_server`、临时密钥与独立目录，默认程序路径为 `/opt/buckyos/bin/nfs-server/nfs_server`，可通过 `FLUX_NFS_BIN` 指定。存储测试不访问已安装 Zone 的个人数据。AI 面板测试使用实际浏览器 SDK 的 AICC 和任务客户端，模拟模型目录、路由、推理和 Agent 手册的 RPC 返回，验证 SDK 请求参数和跨端恢复，不向付费模型发送图片。部署授权和浏览器登录也在测试中使用替身。
+开发服务器只监听 `http://127.0.0.1:5178`，修改代码后重新构建并刷新。回环地址启用本地模式，不会尝试取得 BuckyOS 会话。UI 测试复用相邻 BuckyOS Desktop 的 Playwright 和本机 Chromium。可通过 FLUX_PLAYWRIGHT 指向已安装的 Playwright 模块目录，通过 FLUX_CHROMIUM 指向浏览器可执行文件。测试截图在 test-results 下。`npm run test:storage` 使用本机 `nfs_server`、临时密钥与独立目录，默认程序路径为 `/opt/buckyos/bin/nfs-server/nfs_server`，可通过 `FLUX_NFS_BIN` 指定。运行 `node tests/storage.mjs --tiny` 可用 6 MiB 应用配额验证空间不足时的写入与恢复。存储测试不访问已安装 Zone 的个人数据。AI 面板测试使用实际浏览器 SDK 的 AICC 和任务客户端，模拟模型目录、路由、推理和 Agent 手册的 RPC 返回，验证 SDK 请求参数和跨端恢复，不向付费模型发送图片。部署授权和浏览器登录也在测试中使用替身。
 
 主要入口为 `web/app.js`。场景与配方在 `web/catalog.js` 和 `web/recipe.js`，界面在 `web/view.js`、`web/dialogs.js` 和 `web/style.css`，分步选择与设置界面在 `web/preferences.js` 和 `web/settings.js`，故事分镜、逐镜提示词与视频编排在 `web/story.js`，视频生成方案和短片工作台在 `web/video.js` 和 `web/film.js`，生图面板与分镜任务在 `web/paint.js` 和 `web/batch.js`，AICC 的路由、任务观察和结果处理在 `web/aicc.js`，用量查询与汇总在 `web/usage.js`，图集分享在 `web/share.js` 和 `web/station.js`，文案任务与候选预览在 `web/caption.js` 和 `web/caption-ui.js`，原图读取在 `web/media.js`，本地存储和系统服务边界在 `web/platform.js`，同步与冲突策略在 `web/library.js`，对象编码和桶访问在 `web/objects.js`。内置参考画面的生成说明见 [artwork.md](artwork.md)。
 

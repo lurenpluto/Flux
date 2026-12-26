@@ -103,6 +103,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
   const { app, user } = author
   const objects = bucket.userBucketId(app, user, 'objects')
   const assets = bucket.userBucketId(app, user, 'assets')
+  const series = bucket.userBucketId(app, user, 'series')
   const client = os.getBucketClient()
   const images = new Map()
   const endpoint = bucket.bucketDataPlaneBase(os.getZoneServiceURL('nfs-server'))
@@ -137,34 +138,58 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       throw Object.assign(Error('OOD 对象登记失败（HTTP ' + response.status + '）'), { halt: true })
     }
   }
+  const hiddenKey = (key) => 'media/v1/' + key
+  const reserveKey = (key) => 'Resources/' + key
+  async function locate(bucketId, key) {
+    const binding = await known(bucketId, key)
+    return binding && { bucketId, key, binding }
+  }
+  async function documentMedia(key) {
+    return await locate(assets, key) ?? await locate(assets, reserveKey(key))
+  }
+  async function findMedia(key) {
+    return await locate(series, hiddenKey(key)) ?? await documentMedia(key)
+  }
+  async function putMedia(key, body, mime) {
+    const write = (bucketId, target) => body.size > maxBytes ? uploadLarge(bucketId, target, body) :
+      call('putBytes', bucketId, target, body, { contentType: mime, if_none_match: '*' })
+    try {
+      return await write(series, hiddenKey(key))
+    } catch (e) {
+      if (e.code !== 'quota_exceeded' && e.errorCode !== 'quota_exceeded') throw e
+      return write(assets, reserveKey(key))
+    }
+  }
+  async function bytesAt(location) {
+    const { bucketId, key, binding } = location
+    const response = await call('fetchObject', bucketId, key, { version: binding.version })
+    return new Uint8Array(await response.arrayBuffer())
+  }
   async function upload(photo) {
     const bytes = Uint8Array.from(atob(photo.slice(photoPrefix.length)), (c) => c.charCodeAt(0))
     const hash = await digest(bytes)
     const key = 'images/' + hash + '.jpg'
     const cached = images.get(hash)
     if (cached) return cached.asset
-    let binding = await known(assets, key)
-    if (binding) {
-      const asset = { obj_id: binding.obj_id, sha256: hash, size: bytes.length }
-      await download(asset, binding)
-      return asset
-    } else {
+    let existing = await findMedia(key)
+    if (!existing) {
       try {
-        binding = await call('putBytes', assets, key, bytes, {
-          contentType: 'image/jpeg',
-          if_none_match: '*',
-        })
+        const binding = await putMedia(key, bytes, 'image/jpeg')
+        if (!binding?.obj_id) throw Error('缺少参考图对象 ID')
+        const asset = { obj_id: binding.obj_id, sha256: hash, size: bytes.length }
+        images.set(hash, { photo, asset })
+        return asset
       } catch (e) {
         if (e.code !== 'precondition_failed') throw e
-        binding = await known(assets, key)
+        existing = await findMedia(key)
       }
     }
-    if (!binding?.obj_id) throw Error('缺少参考图对象 ID')
-    const asset = { obj_id: binding.obj_id, sha256: hash, size: bytes.length }
-    images.set(hash, { photo, asset })
+    if (!existing) throw Error('无法核对参考图')
+    const asset = { obj_id: existing.binding.obj_id, sha256: hash, size: bytes.length }
+    await download(asset, existing)
     return asset
   }
-  async function download(asset, knownBinding) {
+  async function download(asset, existing) {
     if (
       !/^[\da-f]{64}$/.test(asset?.sha256) || !Number.isSafeInteger(asset.size) || asset.size < 1 ||
       asset.size > 3000000 || !asset.obj_id
@@ -172,9 +197,9 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     const key = 'images/' + asset.sha256 + '.jpg'
     const cached = images.get(asset.sha256)
     if (cached?.asset.obj_id === asset.obj_id && cached.asset.size === asset.size) return cached.photo
-    const binding = knownBinding ?? await known(assets, key)
-    if (binding?.obj_id !== asset.obj_id) throw Error('参考图对象 ID 不匹配')
-    const bytes = new Uint8Array(await (await call('fetchObject', assets, key)).arrayBuffer())
+    const location = existing ?? await findMedia(key) ?? await locate(series, hiddenKey(key))
+    if (location?.binding.obj_id !== asset.obj_id) throw Error('参考图对象 ID 不匹配')
+    const bytes = await bytesAt(location)
     if (bytes.length !== asset.size || await digest(bytes) !== asset.sha256) throw Error('参考图内容校验失败')
     const photo = asPhoto(bytes)
     images.set(asset.sha256, { photo, asset })
@@ -183,16 +208,16 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
   const fileKey = (file) => Object.hasOwn(videoTypes, file.mime)
     ? 'videos/' + file.sha256 + '.' + videoTypes[file.mime]
     : 'renders/' + file.sha256 + '.' + extensions[file.mime]
-  async function uploadLarge(key, blob) {
+  async function uploadLarge(bucketId, key, blob) {
     const options = { endpoint: endpoint || location.origin, sessionToken: (await check()).session_token }
     const file = new File([blob], key.split('/').pop(), { type: blob.type })
     const snapshot = await ndm.importFiles([file], { ...options, mode: 'single_file', autoStartUpload: false })
     try {
       await check()
       const result = await ndm.ensureUploaded(snapshot.sessionId, {
-        ...options, bind: { bucketId: assets, key, contentType: blob.type, ifNoneMatch: '*' },
+        ...options, bind: { bucketId, key, contentType: blob.type, ifNoneMatch: '*' },
       })
-      if (!result.binding || result.binding.key !== key || result.binding.bucket_id !== assets) {
+      if (!result.binding || result.binding.key !== key || result.binding.bucket_id !== bucketId) {
         throw Error('视频分块上传未完成，原件仍在本机')
       }
       return result.binding
@@ -205,15 +230,15 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     if (record?.obj_id !== row.rev.obj_id) throw Error('作品版本已变化')
     await verifyBinding(row.file)
   }
-  async function archivePicture(row, day) {
-    if (!row?.picture || row.deleted || !uuid(row.id) || !/^\d{4}-\d\d-\d\d$/.test(day)) {
-      throw Error('无法识别要归档的图片')
+  async function archiveMedia(row, day) {
+    if (!(row?.picture || row?.video) || row.deleted || !uuid(row.id) || !/^\d{4}-\d\d-\d\d$/.test(day)) {
+      throw Error('无法识别要归档的作品')
     }
     await verifyPicture(row)
     const { file } = row
-    const series = row.name.normalize('NFC').replace(/[^\p{L}\p{N}\p{M} _-]+/gu, '_').trim() || 'Flux'
-    const name = day + '_' + row.id + '.' + extensions[file.mime]
-    const key = 'Pictures/' + series + '/' + day.slice(0, 7) + '/' + name
+    const folder = row.name.normalize('NFC').replace(/[^\p{L}\p{N}\p{M} _-]+/gu, '_').trim() || 'Flux'
+    const name = day + '_' + row.id + '.' + (row.video ? videoTypes : extensions)[file.mime]
+    const key = (row.video ? 'Videos/' : 'Pictures/') + folder + '/' + day.slice(0, 7) + '/' + name
     let binding = await known(assets, key)
     if (!binding) {
       try {
@@ -223,20 +248,76 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       }
       binding = await call('get', assets, key)
     }
-    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('图片目录已有不同的同名文件')
+    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('作品目录已有不同的同名文件')
     return key
+  }
+  async function moveLegacy(key, file, archive) {
+    const legacy = await documentMedia(key)
+    if (!legacy) return 0
+    const source = legacy.binding
+    const matches = (item) => item?.obj_id === file.obj_id && item.size === file.size
+    if (!matches(source)) throw Error('旧素材绑定与作品不一致')
+    const target = hiddenKey(key)
+    let binding = await known(series, target)
+    if (!binding) {
+      try {
+        await call('copy', {
+          src_bucket_id: assets, src_key: legacy.key, src_version: source.version,
+          dst_bucket_id: series, dst_key: target, if_none_match: '*',
+        })
+      } catch (e) {
+        if (e.code !== 'precondition_failed') throw e
+      }
+      binding = await known(series, target)
+    }
+    if (!matches(binding)) throw Error('内部素材与原件不一致')
+    const bytes = await bytesAt({ bucketId: series, key: target, binding })
+    if (bytes.length !== file.size || await digest(bytes) !== file.sha256) throw Error('素材内容校验失败')
+    if (archive && !matches(await known(assets, archive))) throw Error('作品目录已变化')
+    if (!matches(await known(series, target))) throw Error('应用中的素材已变化')
+    await call('delete', assets, legacy.key, { ifMatch: source.obj_id })
+    return 1
+  }
+  async function organize(row, day) {
+    const doc = await readDoc(row.id, row.rev)
+    let moved = 0
+    if (row.picture || row.video) {
+      if (doc.file?.obj_id !== row.file.obj_id || doc.file.sha256 !== row.file.sha256) {
+        throw Error('原件与已同步记录不符')
+      }
+      const archive = await archiveMedia(row, day)
+      moved += await moveLegacy(fileKey(row.file), row.file, archive)
+    }
+    for (const ref of [doc.asset, doc.cover]) {
+      if (!ref) continue
+      await download(ref)
+      moved += await moveLegacy('images/' + ref.sha256 + '.jpg', ref)
+    }
+    return moved
+  }
+  async function* filesUnder(prefix) {
+    let marker
+    do {
+      const page = await call('listObjects', assets, { prefix, limit: 100, start_after: marker })
+      for (const item of page.items) yield item
+      if (marker && page.next_start_after && page.next_start_after <= marker) throw Error('作品目录分页异常')
+      marker = page.next_start_after
+    } while (marker)
+  }
+  async function findArchive(file) {
+    for await (const item of filesUnder(Object.hasOwn(videoTypes, file.mime) ? 'Videos/' : 'Pictures/')) {
+      if (item.obj_id === file.obj_id) return { bucketId: assets, key: item.key, binding: item }
+    }
   }
   async function verifyBinding(file) {
     validateFile(file)
     const key = fileKey(file)
-    const binding = await call('get', assets, key)
-    if (binding.obj_id !== file.obj_id || binding.size !== file.size) throw Error('原件绑定与作品不一致')
-    return { key, version: binding.version }
+    const location = await findMedia(key) ?? await findArchive(file)
+    if (location?.binding.obj_id !== file.obj_id || location.binding.size !== file.size) throw Error('原件绑定与作品不一致')
+    return location
   }
   async function original(file) {
-    const { key, version } = await verifyBinding(file)
-    const response = await call('fetchObject', assets, key, { version })
-    const bytes = await response.arrayBuffer()
+    const bytes = await bytesAt(await verifyBinding(file))
     if (bytes.byteLength !== file.size || await digest(bytes) !== file.sha256) throw Error('原件校验失败')
     const blob = await (Object.hasOwn(videoTypes, file.mime) ? asVideo : asImage)(new Blob([bytes]))
     if (blob.type !== file.mime) throw Error('原件类型校验失败')
@@ -252,18 +333,18 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     if (blob.type !== (row.video ?? row.picture).mime) throw Error('媒体格式与作品记录不一致')
     const info = { mime: blob.type, size: blob.size, sha256: await digest(await blob.arrayBuffer()) }
     const key = fileKey(info)
-    let binding = await known(assets, key)
-    if (!binding) {
+    let location = await findMedia(key)
+    if (!location) {
       try {
-        const put = blob.size > maxBytes ? await uploadLarge(key, blob) :
-          await call('putBytes', assets, key, blob, { contentType: info.mime, if_none_match: '*' })
+        const put = await putMedia(key, blob, info.mime)
         return validateFile({ ...info, obj_id: put.obj_id })
       } catch (e) {
         if (e.code !== 'precondition_failed') throw e
-        binding = await call('get', assets, key)
+        location = await findMedia(key)
       }
     }
-    const file = { ...info, obj_id: binding.obj_id }
+    if (!location) throw Error('原件未能保存，请重试')
+    const file = { ...info, obj_id: location.binding.obj_id }
     await original(file)
     return file
   }
@@ -297,12 +378,16 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     }
     return encode({ schema: 'flux.state.v1', ...data, ...(kind === 'draft' ? { snapshot } : { date, star }) })
   }
-  async function read(id, rev, key = keyFor(id)) {
+  async function readDoc(id, rev, key = keyFor(id)) {
     const response = await call('fetchObject', objects, key)
     const doc = await response.json()
     if (encode(doc).obj_id !== rev.obj_id || doc.id !== id) {
       throw Error('记录已变化或内容校验失败，请重试同步')
     }
+    return doc
+  }
+  async function read(id, rev, key) {
+    const doc = await readDoc(id, rev, key)
     const { schema, kind, recipe, asset, date, name, snapshot, star, parent } = doc
     if (isPreference(id) || kind === 'ai') {
       if (kind !== 'ai' || schema !== 'flux.ai.v1') throw Error('不能读取此 AI 设置版本，请更新 Flux')
@@ -392,5 +477,5 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     return counts
   }
   const daily = dailyStore({ known, call, encode, register, objects, read })
-  return { heads, read, prepare, write, audit, author, original, verifyPicture, archivePicture, daily }
+  return { heads, read, prepare, write, audit, author, original, verifyPicture, archiveMedia, organize, daily }
 }

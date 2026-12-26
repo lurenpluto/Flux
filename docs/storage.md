@@ -1,4 +1,4 @@
-# Flux 0.4.3 的对象与跨设备同步
+# Flux 0.4.4 的对象与跨设备同步
 
 ## 真实的数据边界
 
@@ -19,13 +19,15 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 | `objects/preferences/ai-<stage>` | `flux.ai.v1` | 原有步骤的模型、策略和 Skill 副本 |
 | `objects/share-preferences/ai-caption` 和 `objects/share-preferences/ai-captionVision` | `flux.ai.v1` | 分别对应分享文案的纯文字和看图设置 |
 | `objects/works/<jobj:…>` | `flux.work.v1`、`flux.picture.v1` 或 `flux.video.v1` | 按作品对象 ID 单独绑定，移除列表项后仍可保留来源 |
-| `assets/images/<sha256>.jpg` | 原生 FileObject | 上传参考图最长边 1440 像素，作品缩略图最长边 512 像素。引用里有 `obj_id`、字节长度和 SHA-256 |
+| `series/media/v1/images/<sha256>.jpg` | 原生 FileObject | 上传参考图最长边 1440 像素，作品缩略图最长边 512 像素。引用里有 `obj_id`、字节长度和 SHA-256 |
 | `assets/Pictures/<系列>/<YYYY-MM>/<YYYY-MM-DD>_<uuid>.<ext>` | 同一原生 FileObject 的附加绑定 | 在系统文件管理器按系列和月份查找原图 |
-| `assets/renders/<sha256>.<ext>` | 原生 FileObject | 模型原始文件，扩展名由内容确定，单张最大 32 MiB |
-| `assets/videos/<sha256>.<ext>` | 原生 FileObject | 视频原件按内容去重，MP4、WebM、MOV 最大 128 MiB |
+| `series/media/v1/renders/<sha256>.<ext>` | 原生 FileObject | 模型原始文件，扩展名由内容确定，单张最大 32 MiB |
+| `series/media/v1/videos/<sha256>.<ext>` | 原生 FileObject | 视频原件按内容去重，MP4、WebM、MOV 最大 128 MiB |
+| `assets/Videos/<系列>/<YYYY-MM>/<YYYY-MM-DD>_<uuid>.<ext>` | 同一原生 FileObject 的附加绑定 | 视频原片按系列和月份归档 |
+| `assets/Resources/{images,renders,videos}/…` | 原生 FileObject | 仅在应用配额不足时接收新的素材 |
 | `series/versions/<uuid>.json` | 旧版文件 | 只读取 0.1.0 的备份，保留原件 |
 
-`objects` 是 object 桶，`assets` 是 data 桶，均取 documents 策略，由用户文档存储管理。旧 `series` 桶继续使用 app_data 策略和 256 MiB 应用池。documents 类型的 data 桶可在 BuckyOS 文件视图中投影。直接从文件视图删除素材可能使已引用的作品缺图。Flux 还没有清理孤立素材和历史作品的操作。
+`objects` 是 object 桶，`assets` 是 data 桶，均取 documents 策略，由用户文档存储管理。原有 `series` 桶继续使用 app_data 策略和 256 MiB 应用池，文件管理器不会显示这个桶。只有明确收到 `quota_exceeded` 时，新上传才改用 `assets/Resources`。网络、身份或其他错误不会触发切换。
 
 对象用 SDK 的 `ndn.buildNamedObjectByJson('jobj', value)` 编码并计算 ID。先把对象登记到 NamedStore，再通过桶的条件写入绑定。系列版本的新入口与作品保留键在同一批事务内生效。图片和视频拥有自己的绑定，不依赖底层自动解析自定义 JSON 的引用。写入中断有可能留下单独的素材，缺少依赖的作品不会被主动发布到列表。
 
@@ -37,11 +39,14 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 - `flux.deleted.v1` 只保留记录 ID 和类型，防止旧备份或离线设备重复导入。作品对象 ID 不受收藏和移除影响。删除标记、已绑定的作品及素材不会自动过期。
 - 各对象明确标记 schema。读取时重新计算对象 ID，检查键与记录 ID、字段、配方、素材绑定和图片摘要，不能解析的格式会报告错误。外部可移植的创作包仍使用原来的 Flux v1 JSON，图片副本直接嵌入文件。
 
-## 图片目录
+## 作品目录和旧素材整理
 
-原图归档复用 `assets` 的 `data` 类型和 `documents` 策略。NFS 将这些键投影到 `cyfs:///home/<user>/Apps/Flux/assets/Pictures/`。显示名冲突时可能附带应用 ID，同名的真实目录优先。浏览器和后台只操作 Flux 自己的桶，不需要写入用户的系统图片目录。此功能不保证相册应用自动索引图片。
+NFS 在 `cyfs:///home/<user>/Apps/Flux/assets/` 下显示 `Pictures` 和 `Videos`。应用显示名冲突时可能附带应用 ID，同名的真实目录优先。浏览器和后台只操作 Flux 自己的桶。个人标准图片目录及 Luz 访问能力见 [BuckyOS #972](https://github.com/buckyos/buckyos/issues/972)。
 
-原图写入系列后，先核对当前版本和原图绑定，再用同一 `cyfile` 和 `if_none_match: '*'` 创建目录项，检查对象 ID 与大小。系列名中的路径分隔符和特殊字符会替换为下划线。目录项已存在且内容一致时直接复用，不覆盖其他内容。删除目录项不破坏原有 `renders/` 绑定。归档失败会提示，可在「我的系列」重新整理，不会触发新的推理或回滚原作。
+1. 写入系列后，核对当前作品版本和原件绑定，再用同一 `cyfile` 和 `if_none_match: '*'` 创建成品目录项，检查对象 ID 和大小。系列名中的路径分隔符和特殊字符替换为下划线。归档不会把同一张图再上传一份。内部绑定和文档绑定分属两个配额池，各自计量。
+2. 读取时优先使用 `series/media/v1/`。旧版的 `assets/images/`、`assets/renders/`、`assets/videos/` 和配额不足时的 `assets/Resources/` 仍可读取。原件内部绑定丢失时，也会按文件对象 ID 在归档中查找，读取原件时校验大小、SHA-256 和媒体类型。作品对象、计划和分享引用的 ID 不变。
+3. 「整理作品目录」仅在用户确认后处理已同步且无冲突的记录。全局整理包含草稿和历史中的参考图，单个系列只处理相关记录。先核验作品版本并补齐成品目录，再按旧绑定版本条件复制，复用已存在的目标。逐项核对目标 ID、大小、完整 SHA-256 以及成品目录项后，用旧对象 ID 作 `if_match` 条件移除旧绑定。中断后可重试，不主动清理无关联文件。空间不足、同名冲突或校验失败时保留未通过的旧项。整理会读回相应素材，视频可能消耗较多流量。
+4. 从文件管理器移除成品目录项，仍有内部绑定的作品可再次整理。从系列移除作品会保留已归档的成品。只备份成品可选择 `Pictures` 和 `Videos`。配方引用的参考图和封面依赖应用数据，卸载时选择保留应用数据。更新后请刷新各端，旧版前端无法读取新目录。
 
 ## 持续创作的对象
 
@@ -65,7 +70,7 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 
 手动分享沿用 `flux.picture.v1` 和原图 `cyfile`，不增加素材桶或长期授权。Flux 不将选片、补充要求和候选文案写入系列或 OOD 设置。其他设备同步后也能从系列里选片。作品或素材处于未同步、冲突或绑定不一致状态时会中止分享。
 
-1. 确认登录账号和 Zone，核对 `objects/entries/<uuid>` 的作品 ID 与选片时一致，再检查 `assets` 的原图绑定、对象 ID 和大小。不同作品引用同一原图时，依次检查作品，每个原图只登记一次。
+1. 确认登录账号和 Zone，核对 `objects/entries/<uuid>` 的作品 ID 与选片时一致，再检查原图绑定、对象 ID 和大小。不同作品引用同一原图时，依次检查作品，每个原图只登记一次。
 2. 使用 Flux 会话调用 HomeStation 的 `object.register({objId})`，传入原图的 `cyfile`。HomeStation 以调用者身份核实 NDM 读权限，检查依赖是否完整，返回文件对象。Flux 核对 ID、类型和大小，无需把整张图片重新传一遍。
 3. 打开当前 Zone 的 `/homestation?compose=…`，参数只含文案和排好序的图片附件，文件名按顺序生成。URL 可能进入浏览历史。只有用户在 HomeStation 确认后才会发布。发布记录和受众由 HomeStation 管理，删除 Flux 作品不会撤回动态，撤回也不会删除 Flux 原图。
 

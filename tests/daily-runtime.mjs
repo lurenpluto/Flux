@@ -15,7 +15,7 @@ globalThis.fetch = async (url, init) => {
   if (/^\/(bucket|ndm|kapi\/nfs-server)\//.test(pathname + '/')) {
     const headers = new Headers(init.headers)
     let body = init.body
-    const original = init.method === 'PUT' && decodeURIComponent(pathname).includes('/assets/renders/')
+    const original = init.method === 'PUT' && decodeURIComponent(pathname).includes('/series/media/v1/renders/')
     if (!original && headers.has('authorization')) headers.set('authorization', 'Bearer ' + token)
     if (pathname.startsWith('/kapi/')) {
       const request = JSON.parse(body)

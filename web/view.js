@@ -371,8 +371,8 @@ export function showLibrary(tab, records, series, filter, user, meter) {
     `<div class="line lib-head"><div class="group">${
       saved && series ? small('back', '所有系列', 'back') : ''
     }<h1>${esc(title)}</h1></div><div class="group">${actions}</div></div>` +
-    (saved && user && records.some((r) => r.picture && (!series || series === r.name))
-      ? `<div class="dl-files"><span>原图自动保存到「我的文件」<small>Apps / Flux / assets / Pictures</small></span>${button('archive', '整理历史图片','small','gallery')}</div>`
+    (saved && user && records.some((r) => r.kind === 'series' && (r.picture || r.video || r.recipe.photo) && (!series || series === r.name))
+      ? `<div class="dl-files"><span>原图和视频自动保存到「我的文件」<small>Apps / Flux / assets 下的 Pictures 和 Videos</small></span>${button('archive', '整理作品目录','small','gallery')}</div>`
       : '') +
     (pictures.length ? '<section class="usage-panel" hidden></section>' : '') +
     (items

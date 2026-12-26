@@ -115,7 +115,7 @@ async function verifyProjection(client, row, key) {
   assert.equal(bytes.length, row.file.size)
   assert.equal(Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex'), row.file.sha256)
   assert.equal((await client.get(assets, key)).obj_id, row.file.obj_id)
-  console.log('PASS 文件管理器投影 /home/alice/Apps/Flux/assets/Pictures · 只读、路径与原图校验')
+  console.log('PASS 文件管理器投影 /home/alice/Apps/Flux/assets/' + key.split('/')[0] + ' · 只读、路径与原件校验')
 }
 
 async function suite() {
@@ -123,7 +123,7 @@ async function suite() {
   await writeFile(
     join(root, 'specs.json'),
     JSON.stringify({
-      [app]: spec,
+      [app]: process.argv.includes('--tiny') ? { ...spec, storage_quota_mib: 6 } : spec,
       aicc: {
         storage_quota_mib: 128,
         buckets: { outputs: { kind: 'data', data_policy: 'temp', default_ttl_days: 7 } },
@@ -156,12 +156,12 @@ async function suite() {
   })
   await assert.rejects(clientFor(session('bob')).fetchObject(objects, key))
   console.log('PASS 隔离测试会话的原生对象写入、读取、条件写和跨用户隔离')
-  const api = () =>
+  const api = (bucketClient = clientFor(token)) =>
     services(
       {
         getZoneHostName: () => 'flux.test',
         getAccountInfo: () => ({ user_id: user, session_token: token }),
-        getBucketClient: () => clientFor(token),
+        getBucketClient: () => bucketClient,
         getZoneServiceURL: () => endpoint + '/kapi/nfs-server',
       },
       bucket,
@@ -172,6 +172,7 @@ async function suite() {
   if (process.argv.includes('--daily')) {
     const { dailyTest } = await import('./daily-integration.mjs')
     const assets = bucket.userBucketId(app, user, 'assets')
+    await client.grant(bucket.userBucketId(app, user, 'series'), { grantee: { kind: 'app', id: app }, prefix: 'media/v1/renders/', actions: ['read', 'write'] })
     await client.grant(assets, { grantee: { kind: 'app', id: app }, prefix: 'renders/', actions: ['read', 'write'] })
     const appToken = session(user, false, 'app')
     const proof = async (auth, obj_id) => {
@@ -220,7 +221,8 @@ async function suite() {
   assert.equal(b.rows.get('draft').recipe.photo, photo)
   assert.equal(b.rows.get(history.id).star, true)
   const assets = bucket.userBucketId(app, user, 'assets')
-  assert.equal((await client.listObjects(assets, { prefix: 'images/' })).items.length, 1)
+  assert.equal((await client.listObjects(assets, { prefix: 'images/' })).items.length, 0)
+  assert.equal((await client.listObjects(oldBucket, { prefix: 'media/v1/images/' })).items.length, 1)
   const workId = b.rows.get(saved.id).rev.obj_id
   const work = await (await client.fetchObject(objects, 'works/' + workId)).json()
   assert.equal(String(ndn.buildNamedObjectByJson('jobj', work)[0]), workId)
@@ -303,10 +305,10 @@ async function suite() {
   await api().remote.verifyPicture(scene)
   const day = new Date(scene.date).toISOString().slice(0, 10)
   await client.putBytes(assets, alias, new Uint8Array([5]), { if_none_match: '*' })
-  await assert.rejects(api().remote.archivePicture(scene, day), /同名文件/)
+  await assert.rejects(api().remote.archiveMedia(scene, day), /同名文件/)
   assert.equal((await client.get(assets, alias)).size, 1)
   await client.delete(assets, alias)
-  assert.equal(await api().remote.archivePicture(scene, day), alias)
+  assert.equal(await api().remote.archiveMedia(scene, day), alias)
   console.log('PASS 删除目录项不影响原作，整理旧作不覆盖冲突并可补齐')
   await assert.rejects(api().remote.verifyPicture({ ...scene, rev: board[0].rev }), /作品版本已变化/)
   const downloaded = await api().remote.original(scene.file)
@@ -329,6 +331,77 @@ async function suite() {
   assert.equal(copy.size, film.size + 32 * 1024 * 1024)
   assert.equal(copy.type, film.type)
   console.log('PASS 视频重启回读、分镜引用、计量和大于 32 MiB 的 NDM 分块上传与校验')
+  const privateItems = (await client.listObjects(oldBucket, { prefix: 'media/v1/' })).items
+  const rawFile = privateItems.find((item) => item.obj_id === scene.file.obj_id)
+  const movie = privateItems.find((item) => item.obj_id === video.file.obj_id)
+  const preview = privateItems.find((item) => item.obj_id === work.asset.obj_id)
+  const clips = (await client.listObjects(assets, { prefix: 'Videos/' })).items
+  const clip = clips.find((item) => item.key.includes(video.id))
+  await verifyProjection(client, video, clip.key)
+  const internal = (await client.listObjects(assets)).items.filter((item) => !/^(Videos|Pictures)\//.test(item.key))
+  if (process.argv.includes('--tiny')) {
+    assert(internal.some((item) => item.key.startsWith('Resources/videos/') && item.obj_id === large.obj_id))
+    assert(internal.every((item) => item.key.startsWith('Resources/')))
+    console.log('PASS 应用空间不足，大视频保存到文档区 Resources，可完整回读')
+  } else assert.equal(internal.length, 0)
+  const legacyKey = (item) => item.key.slice('media/v1/'.length)
+  for (const item of [rawFile, movie, preview]) {
+    await client.copy({
+      src_bucket_id: oldBucket, src_key: item.key, dst_bucket_id: assets, dst_key: legacyKey(item),
+    })
+    await client.delete(oldBucket, item.key)
+  }
+  await client.delete(assets, clip.key)
+  const legacyApi = api().remote
+  assert.equal((await legacyApi.read(saved.id, b.rows.get(saved.id).rev)).recipe.photo, photo)
+  assert.equal((await legacyApi.original(scene.file)).size, scene.file.size)
+  assert.equal((await legacyApi.original(video.file)).size, video.file.size)
+  await client.delete(assets, alias)
+  await client.putBytes(assets, alias, new Uint8Array([1]))
+  await assert.rejects(legacyApi.organize(scene, day), /同名文件/)
+  assert.equal((await client.get(assets, legacyKey(rawFile))).obj_id, rawFile.obj_id)
+  await client.delete(assets, alias)
+  assert.equal(await legacyApi.organize(scene, day), 1)
+  assert.equal(await legacyApi.organize(scene, day), 0)
+  const videoDay = new Date(video.date).toISOString().slice(0, 10)
+  await client.copy({
+    src_bucket_id: assets, src_key: legacyKey(movie), dst_bucket_id: oldBucket, dst_key: movie.key,
+  })
+  assert.equal(await legacyApi.organize(video, videoDay), 1)
+  const competing = clientFor(token)
+  const remove = competing.delete.bind(competing)
+  competing.delete = async (id, key, options) => {
+    assert.equal(key, legacyKey(preview))
+    await client.putBytes(assets, key, new Uint8Array([2]))
+    return remove(id, key, options)
+  }
+  await assert.rejects(api(competing).remote.organize(b.rows.get(saved.id)), { code: 'precondition_failed' })
+  assert.equal((await client.get(assets, legacyKey(preview))).size, 1)
+  await client.copy({
+    src_bucket_id: oldBucket, src_key: preview.key, dst_bucket_id: assets, dst_key: legacyKey(preview),
+  })
+  assert.equal(await legacyApi.organize(b.rows.get(saved.id)), 1)
+  for (const item of [rawFile, movie, preview]) {
+    assert.equal((await client.get(oldBucket, item.key)).obj_id, item.obj_id)
+    await assert.rejects(client.get(assets, legacyKey(item)), { code: 'no_such_key' })
+  }
+  await client.delete(oldBucket, rawFile.key)
+  assert.equal((await api().remote.original(scene.file)).size, scene.file.size)
+  assert.equal((await client.get(assets, clip.key)).obj_id, video.file.obj_id)
+  console.log('PASS 旧图、参考图和视频仅在校验后整理，遇到冲突保留原件，支持中断恢复和归档回读')
+  if (process.argv.includes('--tiny')) {
+    const remaining = 6 * 1024 * 1024 - (await client.stat(oldBucket)).unique_bytes
+    await client.putBytes(oldBucket, 'fill', new Uint8Array(remaining - 1024))
+    await client.copy({ src_bucket_id: assets, src_key: alias, dst_bucket_id: assets, dst_key: legacyKey(rawFile) })
+    await assert.rejects(api().remote.organize(scene, day), { code: 'quota_exceeded' })
+    assert.equal((await client.get(assets, legacyKey(rawFile))).obj_id, scene.file.obj_id)
+    const extra = 'data:image/jpeg;base64,' + Buffer.alloc(64000, 5).toString('base64')
+    const extraRecipe = fromImage(extra, ['#234567'], '9:16', '素材空间测试')
+    const payload = await api().remote.prepare({ ...history, recipe: extraRecipe })
+    const ref = JSON.parse(payload.obj_data).asset
+    assert.equal((await client.get(assets, 'Resources/images/' + ref.sha256 + '.jpg')).obj_id, ref.obj_id)
+    console.log('PASS 空间不足时中止旧图整理、保留原件，新参考图回退到文档区')
+  }
   const audit = await api().remote.audit()
   assert.equal(audit.ai, 8)
   assert.equal(restored.rows.get('ai-caption').choice.policy.local_only, true)

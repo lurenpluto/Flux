@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:flux.lurenpluto",
   "name": "flux",
-  "version": "0.4.3",
+  "version": "0.4.5",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Flux",

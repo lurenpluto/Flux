@@ -1,5 +1,5 @@
 import { aspects } from './catalog.js'
-import { copy, download, modal } from './dialogs.js'
+import { ask, copy, download, modal } from './dialogs.js'
 import { icon } from './icons.js'
 import { videoTypes } from './media.js'
 import { validate } from './objects.js'
@@ -379,7 +379,10 @@ export async function filmStudio({ os, db, library, preference, settings, viewSe
       <button class="btn primary" data-resume>取回结果</button></div>`
     get('[data-resume]').onclick = () => run()
     get('[data-discard]').onclick = async () => {
-      if (!confirm('将清除本机取回记录。已提交的任务可能仍在运行并计费。确认放弃？')) return
+      if (!await ask(
+        '放弃取回视频？', '放弃并返回', '返回编辑会清除本机的取回记录。',
+        { glyph: 'video', danger: true, note: '已提交的任务可能仍在运行并计费。' },
+      )) return
       try {
         const draft = revisit(job, job.input)
         await save(null)

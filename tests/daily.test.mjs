@@ -94,7 +94,7 @@ function fixture(patch = {}) {
   const api = {
     remote: {
       daily,
-      archivePicture: async () => 'Pictures/test.webp',
+      archiveMedia: async () => 'Pictures/test.webp',
       prepare: async () => ref(500),
       async write(pic, payload) {
         assert.equal(pic.parent, origin)
@@ -566,7 +566,7 @@ test('文案不合法不发帖，发布失败只重试发布，通知失败不�
 
 test('发布前撤销授权再开启，不发送旧任务，整理目录失败不丢原件和文案', async () => {
   const f = fixture({ audience: 'friends' })
-  f.api.remote.archivePicture = async () => {
+  f.api.remote.archiveMedia = async () => {
     throw Error('目录冲突')
   }
   let prepares = 0

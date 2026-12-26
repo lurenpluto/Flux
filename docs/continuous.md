@@ -22,6 +22,7 @@
 | 0.4.1 恢复测试 | 在独立 NFS 中模拟参考图生图超时，核对失败通知与重启去重。浏览器打开通知回链并复制详情、提示词和配方 JSON。用 0.4.0 格式的失败记录验证任务详情回查、手机端换模型、过期版本写入被拒、复用原提示词、只提交一次新生图、原图校验、提示词文案与成功通知。模型和通知接口使用测试响应。 |
 | 0.4.3 计划管理 | 两台浏览器编辑同一份 v1 计划，保留原作、历史和暂停状态，检查主题、时间、策略、模型及 Skill，旧版本的条件写被拒绝。 |
 | 0.4.3 发布 | 模拟发布协议未同意和已同意。Deno 中用模拟 RPC 验证看图文案、附件登记、受众与成功通知。独立 HomeStation 测试站验证真实好友可见图文和同键回执，附件经测试站暂存桶登记。 |
+| 0.4.4 目录 | Deno 用模拟应用会话直接写入私有桶原图，再绑定到文档区 Pictures。验证应用与同一用户回读、跨账号隔离，以及浏览器对「整理作品目录」的确认与结果。 |
 | 0.4.3 归档 | 独立 NFS 使用文件管理器的 NFSP 接口读取手动生图和持续创作的 Pictures 映射，核对只读标志和文件摘要，验证删除、补齐和拒绝覆盖同名文件。 |
 | 0.4.2 回执与面板 | 模拟 AICC 仅返回 `named_object`，实际将原图写入独立 NFS，确认首次保存回执、下载、保存到系列、文案与通知完成。保持执行面板打开，检查排队至失败、离线后重连、配方选区、完成后的详情复制及关闭面板后显示原图。 |
 | Workflow 诊断脚本 | 真实 SDK 配合隔离的模拟 RPC。成功时归档，子任务连续 24 次停在 Accepted 时标记未完成并请求取消，再归档本次计划。父任务不匹配时不发送取消请求。 |
@@ -38,7 +39,7 @@
 
 本机运行版本的 [HomeStation 身份解析](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/homestation/src/auth.rs#L98-L129)会把普通应用会话解析到所属账号，[受限会话](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/homestation/src/host.rs#L496-L516)不能直接发布。[对象登记](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/homestation/src/http.rs#L125-L138)需要调用方能读取原图。[发布任务](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/homestation/src/publish.rs#L1179-L1233)按账号和请求键去重。Flux 不代替用户接受协议，不在权限失败时切换身份。
 
-原图写入和附件登记存在一个权限区别。仅有桶键的读取权限时，独立测试中可以读取桶文件，但 HomeStation 用于验证原图的 NDM 请求返回 403。根据 [NFS 登记写入方的持有记录](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/nfs_server/src/bucket/http.rs#L99-L134)，Flux 通过自己的会话直接上传原图后，同一账号的 Flux 脚本和网页会话均能通过 `/ndm/v1/store/get_object` 验证，另一用户仍返回 403。测试桶对模拟应用仅开放 `renders/` 前缀的读写，系统没有修改。不能据此推断其他应用写入的文件也能直接登记。
+原图写入和附件登记存在一个权限区别。仅有桶键的读取权限时，独立测试中可以读取桶文件，但 HomeStation 用于验证原图的 NDM 请求返回 403。根据 [NFS 登记写入方的持有记录](https://github.com/buckyos/buckyos/blob/5947275a833e0f88151daa5f6a2c54e9b6d52a03/src/frame/nfs_server/src/bucket/http.rs#L99-L134)，Flux 通过自己的会话直接上传原图后，同一账号的 Flux 脚本和网页会话均能通过 `/ndm/v1/store/get_object` 验证，另一用户仍返回 403。测试桶对模拟应用开放 `series` 桶的 `media/v1/renders/` 和 `assets` 桶的 `renders/` 前缀的读写，系统没有修改。不能据此推断其他应用写入的文件也能直接登记。
 
 本轮没有使用实机账号发帖或调用计费模型。独立测试无法证明当前 Zone 的脚本身份能直接登记图片、发布或向关注者完成投递。真实使用前建议先手动核对一次图片和文案，再为一个计划选择合适的范围。发布失败时查看该记录的「执行详情」。确认系统文件管理器中显示的应用名，路径见[存储说明](storage.md)。
 

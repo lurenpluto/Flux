@@ -25,6 +25,28 @@ export function close() {
   dialog.close()
 }
 
+export async function ask(title, action, message, { glyph, detail, note, danger = false } = {}) {
+  const box = $('#decision')
+  if (box.open || box.onclose) return false
+  box.classList.toggle('danger', danger)
+  $('#decision-title').innerHTML = icon(glyph) + esc(title)
+  $('#decision-message').textContent = message
+  for (const [id, text] of [['detail', detail], ['note', note]]) {
+    const line = $('#decision-' + id)
+    line.hidden = !text
+    line.textContent = text ?? ''
+  }
+  box.querySelector('[value=accept]').textContent = action
+  box.returnValue = ''
+  box.showModal()
+  return new Promise((resolve) => {
+    box.onclose = () => {
+      box.onclose = null
+      resolve(box.returnValue === 'accept')
+    }
+  })
+}
+
 export function modal(title, body, full = false) {
   $('#popupTitle').textContent = title
   $('#body').innerHTML = body
@@ -34,7 +56,7 @@ export function modal(title, body, full = false) {
   dialog.scrollTop = 0
 }
 const footer = (contents) => '<div class="modal-actions">' + contents + '</div>'
-const confirm = (title) => footer(button('close', '取消') + button('submit', title, 'primary'))
+const submitActions = (title) => footer(button('close', '取消') + button('submit', title, 'primary'))
 const area = (id, label, value = '', rows = 3, limit = 1200) =>
   `<label class="stack">${label}<textarea id="${id}" rows="${rows}" maxlength="${limit}">${
     esc(value)
@@ -97,7 +119,7 @@ export function idea(d, accept) {
     '从文字开始',
     area('idea', '想画什么？', d.kind === 'text' ? d.idea : '', 4, 1000) +
       '<div class="tags">' + examples.map((s, i) => `<button data-example="${i}">${s}</button>`).join('') +
-      '</div><p>先在本地组合配方，之后可以继续用 AI 扩展细节。</p>' + confirm('创建配方'),
+      '</div><p>先在本地组合配方，之后可以继续用 AI 扩展细节。</p>' + submitActions('创建配方'),
   )
   const input = $('#idea')
   input.placeholder = '描述画面、场景或想表达的情绪…'
@@ -123,7 +145,7 @@ export function field(d, k, accept) {
           esc(v.zh.split(/[，。]/)[0].slice(0, 14))
         }</button>`
       ).join('') + '</div>' +
-      area('description', '描述', value.zh, 5) + confirm('应用修改'),
+      area('description', '描述', value.zh, 5) + submitActions('应用修改'),
   )
   const input = $('#description')
   const picks = [...document.querySelectorAll('[data-pick]')]
@@ -195,7 +217,7 @@ export function saveSeries(d, records, user, save) {
     <p>同名系列会新增一个版本，保留参考、配方和提示词。${
       user ? '启用同步后，作品和参考图副本会保存到你的 OOD。' : ''
     }</p>
-    ${confirm('保存版本')}`,
+    ${submitActions('保存版本')}`,
   )
   $('#name').select()
   for (const b of document.querySelectorAll('[data-name]')) {
@@ -323,8 +345,8 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
   const job = { panel: root }
   modal('BuckyOS AI', '')
   $('#body').append(root)
-  function finish(next, usage) {
-    if (accept(next, usage) === false) return
+  async function finish(next, usage) {
+    if (!await accept(next, usage)) return
     active = null
     close()
     toast('已应用结果，可从历史记录恢复原稿')
@@ -425,8 +447,10 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         story.outline = outline.value
         updateBrief()
       }
-      get('[data-example]').onclick = () => {
-        if (outline.value.trim() && !globalThis.confirm('用茶杯里的云鲸示例替换当前故事吗？')) return
+      get('[data-example]').onclick = async () => {
+        if (outline.value.trim() && !await ask(
+          '替换故事内容？', '使用示例', '将用「茶杯里的云鲸」替换你写的故事。', { glyph: 'story' },
+        )) return
         outline.value = storyExample
         outline.oninput()
       }
@@ -442,9 +466,11 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
     config.onclick = () => settings(stage, showChoice)
     const stageButtons = root.querySelectorAll('[data-step], [data-variation]')
     for (const b of stageButtons) {
-      b.onclick = () => {
+      b.onclick = async () => {
         if (b.getAttribute('aria-pressed') === 'true') return
-        if (reply.value.trim() && !globalThis.confirm('切换阶段会清空未应用的结果，继续吗？')) return
+        if (reply.value.trim() && !await ask(
+          '切换创作阶段？', '切换阶段', '切换后会清空尚未应用的结果。', { glyph: 'roll' },
+        )) return
         active = null
         if (b.dataset.step) task = b.dataset.step
         else series = b.dataset.variation === 'series'
@@ -472,7 +498,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       if (story) {
         checkOutline()
         review(readStory(parseAnswer(reply.value), story.count))
-      } else finish(applyAnswer(d, reply.value, task))
+      } else return finish(applyAnswer(d, reply.value, task))
     })
     const controls = get('.ai-actions')
     const status = get('.ai-status')
@@ -509,8 +535,10 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       const read = storyEditor(preview, d, board, reply)
       controls.innerHTML = button('discard', '重写故事') +
         button('apply', '下一步 · 确认生图', 'primary', 'next')
-      action('discard').onclick = () => {
-        if (!globalThis.confirm('返回修改故事会清空当前分镜，继续吗？')) return
+      action('discard').onclick = async () => {
+        if (!await ask(
+          '重新编辑故事？', '重写故事', '当前分镜和对分镜的修改都会清空。', { glyph: 'story', danger: true },
+        )) return
         active = null
         $('#error').hidden = true
         draw()
@@ -534,7 +562,9 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         toast(e.message)
         return
       }
-      if (!resume && reply.value.trim() && !globalThis.confirm('本次调用将替换未应用的结果，继续吗？')) return
+      if (!resume && reply.value.trim() && !await ask(
+        '替换当前结果？', '重新调用', '调用 AI 会替换尚未应用的结果，可能产生费用。', { glyph: 'spark' },
+      )) return
       active = job
       config.disabled = true
       const start = Date.now()
@@ -939,15 +969,14 @@ export function objectDetails(row) {
   })
 }
 
-export function remove(r, user, accept) {
-  modal(
-    user ? '从所有设备移除' : '移除本机记录',
-    '<p>移除「' + esc(r.name || r.recipe.title) + '」的这个版本？' +
-      (user ? '同步后，其他设备也会移除这个版本。已保存的作品对象和素材仍会保留。' : '') + '</p>' +
-      confirm('移除'),
-  )
-  on('submit', () => {
-    close()
-    accept()
-  })
+export async function remove(r, user, accept) {
+  if (await ask(
+    user ? '从所有设备移除？' : '移除本机记录？',
+    '移除版本',
+    '将移除「' + (r.name || r.recipe.title) + '」的这个版本。',
+    {
+      glyph: 'bin', danger: true,
+      note: user ? '同步后，其他设备也会移除这个版本。已保存的作品对象和素材仍会保留。' : '',
+    },
+  )) accept()
 }

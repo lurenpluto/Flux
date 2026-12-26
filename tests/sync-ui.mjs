@@ -56,11 +56,15 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     p.setDefaultTimeout(8000)
     const state = { offline: false, requests: 0 }
     p.on('pageerror', (e) => errors.push(e.message))
+    p.on('dialog', (dialog) => {
+      errors.push('出现浏览器弹框 ' + dialog.type())
+      return dialog.dismiss()
+    })
     await p.route('**/*', async (route) => {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.4.3',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.4.5',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -188,7 +192,8 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     await a.click('[data-tab=series]')
     await a.click('[data-series="跨设备试作"]')
     await a.act('remove')
-    await a.act('submit')
+    await a.click('#decision [value=accept]')
+    await a.p.locator('#library [data-act=back]').waitFor({ state: 'detached' })
     await a.status('已同步')
     await b.click('[data-tab=series]')
     await b.wake()
@@ -262,12 +267,12 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     assert.equal(await a.p.locator('.ai-output dd').count(), 7)
     await a.click('.ai-trace summary')
     await a.p.screenshot({ path: 'test-results/ai-preview.png' })
-    a.p.once('dialog', (dialog) => dialog.dismiss())
     await a.act('apply')
+    await a.click('#decision .btn[value=cancel]')
     assert(await a.p.locator('#popup').isVisible())
     assert.equal(await a.p.locator('#aspect').inputValue(), '4:5')
-    a.p.once('dialog', (dialog) => dialog.accept())
     await a.act('apply')
+    await a.click('#decision [value=accept]')
     await a.p.locator('.insight').filter({ hasText: '雪夜的冷暖对比' }).waitFor()
     await a.status('已同步')
     assert.equal(await a.p.evaluate(() => globalThis.calls.length), 1)

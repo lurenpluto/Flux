@@ -60,7 +60,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.4.3')
+        assert.equal(info.version, '0.4.5')
         for (
           const path of ['/', '/app.js', '/sdk/browser.mjs', '/daily-ui.js', '/daily-review.js', '/daily.css']
         ) {
@@ -118,7 +118,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.4.3 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.4.5 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const originalPlan = createPlan(
@@ -162,7 +162,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     assert.equal(saved.parent, row.rev.obj_id)
     assert.equal(saved.rev.obj_id, run.work)
     assert.match(run.archive ?? '', /^Pictures\/[^/]+\/\d{4}-\d{2}\/\d{4}-\d{2}-\d{2}_.+\.webp$/)
-    assert.equal(await api.remote.archivePicture(saved, run.day), run.archive)
+    assert.equal(await api.remote.archiveMedia(saved, run.day), run.archive)
     assert(saved.cover.startsWith('data:image/jpeg;base64,'))
     await api.remote.verifyPicture(saved)
     console.log(
@@ -241,15 +241,26 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await b.p.locator(form + '[type=submit]').scrollIntoViewIfNeeded()
     assert(await b.fit())
     await b.p.screenshot({ path: 'test-results/daily-edit-mobile.png' })
-    b.p.once('dialog', (d) => d.accept())
+    const yes = '#decision [value=accept]'
+    const cancel = '#decision .btn[value=cancel]'
+    const decision = b.p.locator('#decision')
     await b.click(form + '[type=submit]')
+    await decision.waitFor()
+    assert.match(await decision.innerText(), /好友可见/)
+    assert(await b.fit())
+    await b.p.keyboard.press('Escape')
+    await decision.waitFor({ state: 'hidden' })
+    assert.equal(await b.p.locator(form + '[name=theme]').inputValue(), '茶馆里的新朋友')
+    assert.equal((await store.plan(p)).schema, 'flux.plan.v1')
+    await b.click(form + '[type=submit]')
+    await b.click(yes)
     await b.p.locator(form + '.dl-error').filter({ hasText: /同意发布协议/ }).waitFor()
     assert.equal((await store.plan(p)).schema, 'flux.plan.v1')
     await b.p.evaluate(() => {
       globalThis.agreed = true
     })
-    b.p.once('dialog', (d) => d.accept())
     await b.click(form + '[type=submit]')
+    await b.click(yes)
     await b.p.locator('#daily-edit').waitFor({ state: 'hidden' })
     const edited = await store.plan(p)
     assert.equal(edited.schema, 'flux.plan.v2')
@@ -272,9 +283,18 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await a.click('[data-do=edit]')
     assert.equal(await a.p.locator(form + '[name=audience]').inputValue(), 'friends')
     await a.p.keyboard.press('Escape')
-    b.p.once('dialog', (d) => d.accept())
+    await a.click('[data-do=archive]')
+    await a.p.locator('#decision').waitFor()
+    await a.p.screenshot({ path: 'test-results/decision-archive.png' })
+    await a.click(cancel)
     await b.click('[data-do=archive]')
-    await b.p.getByText('图片目录已核对 1 张').first().waitFor()
+    await decision.waitFor()
+    assert.match(await decision.innerText(), /已同步作品 · 1 件/)
+    assert.match(await decision.innerText(), /Pictures.*Videos/)
+    assert(await b.fit())
+    await b.p.screenshot({ path: 'test-results/decision-archive-mobile.png' })
+    await b.click(yes)
+    await b.p.getByText('已核对 1 件作品').first().waitFor()
     console.log(
       'PASS edit v1 plan in place, paused, pinned source, policy, Skill, model, consent, conflict and archive',
     )
@@ -290,8 +310,12 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await b.p.locator('#daily [data-open] img').first().evaluate((img) => img.decode())
     await b.p.getByText('已开启持续创作', { exact: true }).waitFor({ state: 'hidden' })
     await b.p.screenshot({ path: 'test-results/daily-plans.png', fullPage: true })
-    b.p.once('dialog', (d) => d.accept())
     await b.click('[data-do=now]')
+    await b.click(cancel)
+    const pending = (await store.plans()).find((plan) => plan.id !== p.id)
+    assert.equal((await store.runs(pending)).length, 0)
+    await b.click('[data-do=now]')
+    await b.click(yes)
     await b.p.locator('#daily .dl-result').filter({ hasText: '等待执行' }).first().waitFor()
     const other = (await store.plans()).find((plan) => plan.id !== p.id)
     assert.equal((await store.runs(other)).length, 1)
