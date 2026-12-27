@@ -64,7 +64,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.5.2',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.5.3',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -191,13 +191,22 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     await a.p.locator('[data-open]').filter({ hasText: '设备乙的森林' }).first().waitFor()
     await a.click('[data-tab=series]')
     await a.click('[data-series="跨设备试作"]')
+    await a.act('rename')
+    await a.p.locator('#name').fill('旅行片段')
+    await a.act('submit')
+    await a.p.locator('.lib-head h1').filter({ hasText: '旅行片段' }).waitFor()
+    await a.status('已同步')
+    await b.click('[data-tab=series]')
+    await b.wake()
+    await b.p.locator('[data-series="旅行片段"]').waitFor()
+    assert.equal(await b.p.locator('[data-series="跨设备试作"]').count(), 0)
     await a.act('remove')
     await a.click('#decision [value=accept]')
     await a.p.locator('#library [data-act=back]').waitFor({ state: 'detached' })
     await a.status('已同步')
     await b.click('[data-tab=series]')
     await b.wake()
-    await b.p.locator('[data-series="跨设备试作"]').waitFor({ state: 'detached' })
+    await b.p.locator('[data-series="旅行片段"]').waitFor({ state: 'detached' })
     console.log('PASS 浏览器离线重载、重连冲突、保留两份、跨设备收藏与移除')
     await a.click('nav [data-tab=studio]')
     await a.p.evaluate(() => {
@@ -266,7 +275,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
         status: 'succeeded',
         usage: { input_tokens: 500, output_tokens: 250, total_tokens: 750 },
         route_trace: { final_model: 'demo/vision-final', fallback: {} },
-        message: { content: [{ type: 'text', text: JSON.stringify({ insight: '雪夜的冷暖对比', fields }).slice(0, -1) }] },
+        message: { content: [{ type: 'text', text: JSON.stringify({ title: '雪夜来信', insight: '雪夜的冷暖对比', fields }).slice(0, -1) }] },
       }), start().fields)
     await a.p.locator('#aiDock').filter({ hasText: '结果已就绪' }).waitFor()
     await a.act('reopen')
@@ -276,6 +285,8 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     assert.deepEqual(JSON.parse(await a.p.locator('#reply').inputValue()).fields, start().fields)
     assert.match(await a.p.locator('.ai-output').innerText(), /雪夜的冷暖对比/)
     assert.equal(await a.p.locator('.ai-output dd').count(), 7)
+    assert.equal(await a.p.locator('#ai-title').inputValue(), '雪夜来信')
+    await a.p.locator('#ai-title').fill('雪夜里的灯')
     await a.click('.ai-trace summary')
     await a.p.screenshot({ path: 'test-results/ai-preview.png' })
     await a.act('apply')
@@ -285,6 +296,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     await a.act('apply')
     await a.click('#decision [value=accept]')
     await a.p.locator('.insight').filter({ hasText: '雪夜的冷暖对比' }).waitFor()
+    assert.equal(await a.p.locator('.series-target span').innerText(), '雪夜里的灯')
     await a.status('已同步')
     assert.equal(await a.p.evaluate(() => globalThis.calls.length), 1)
     await a.act('polish')

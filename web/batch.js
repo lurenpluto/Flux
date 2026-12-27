@@ -57,7 +57,7 @@ export function plan(d, { name, base, notes, choice, parent, negative, board }) 
     ...(board ? { schema: 3, board } : { schema: 2 }),
     id: crypto.randomUUID(),
     name: name.trim(),
-    recipe,
+    recipe: board ? recipe : { ...recipe, title: name.trim() },
     parent: parent ?? null,
     choice: structuredClone(choice),
     negative: negative ? generate(recipe, 'negative') : '',

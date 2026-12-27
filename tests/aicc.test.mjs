@@ -128,12 +128,17 @@ test('只在明确支持 JSON Schema 时请求结构化配方，不改变其他�
       assert.equal(format.type, 'json_schema')
       assert.equal(format.json_schema.strict, true)
       const schema = format.json_schema.schema
-      assert.deepEqual(schema.required, ['insight', 'fields'])
+      assert.deepEqual(schema.required, ['title', 'insight', 'fields'])
+      assert.equal(schema.properties.title.type, 'string')
+      assert.equal(requests[0].requirements.json_schema, true)
       const fields = schema.properties.fields
       assert.deepEqual(fields.required, Object.keys(start().fields))
       assert.equal(fields.additionalProperties, false)
       assert.deepEqual(fields.properties.style.required, ['zh', 'en'])
-    } else assert.equal(format, undefined)
+    } else {
+      assert.equal(format, undefined)
+      assert.equal(requests[0].requirements.json_schema, undefined)
+    }
     await api.run(start(), 'vary')
     assert.equal(requests[1].response_format, undefined)
     assert.equal(requests.length, 2)

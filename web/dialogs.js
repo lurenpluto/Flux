@@ -1,5 +1,8 @@
-import { dimensions, formats, levels, variationDirections } from './catalog.js'
-import { applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, parseAnswer, scope, source } from './recipe.js'
+import { dimensions, formats, levels } from './catalog.js'
+import {
+  applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, illustrate, parseAnswer, scope, source, subject,
+  suggestedTitle, variationHint,
+} from './recipe.js'
 import { describe, stageFor, stages, withSkill } from './preferences.js'
 import { icon } from './icons.js'
 import { extensions, receipts } from './media.js'
@@ -137,19 +140,41 @@ export function idea(d, accept) {
 export function field(d, k, accept) {
   const list = choices(k)
   const value = d.fields[k]
+  const story = k === 'story'
   modal(
-    '编辑' + dimensions[k],
-    '<div class="tags">' +
+    story ? '故事与诗文' : '编辑' + dimensions[k],
+    (story ? '<details class="story-presets"><summary>从内置故事中选择</summary>' : '') +
+      '<div class="tags">' +
       list.map((v, i) =>
         `<button data-pick="${i}" aria-pressed="${v.zh === value.zh}">${
           esc(v.zh.split(/[，。]/)[0].slice(0, 14))
         }</button>`
-      ).join('') + '</div>' +
-      area('description', '描述', value.zh, 5) + submitActions('应用修改'),
+      ).join('') + '</div>' + (story ? '</details>' : '') +
+      area('description', story ? '故事、诗句或短文' : '描述', value.zh, 5) +
+      (story ? `<label class="switch"><input id="as-subject" type="checkbox" ${subject(d) ? 'checked' : ''}>按原文作画</label>
+        <p id="subject-guide"></p>` : '') + submitActions('应用修改'),
   )
   const input = $('#description')
   const picks = [...document.querySelectorAll('[data-pick]')]
+  const fixed = $('#as-subject')
+  let explicit = false
+  function describeMode() {
+    $('#subject-guide').textContent = fixed.checked
+      ? '锁定原文和画风，重置其余配方与提示词。AI 将围绕原文设计画面。最多 1000 字，可撤销。'
+      : '作为普通故事参与衍生。手写诗文时可勾选「按原文作画」，让 AI 沿用画风、重构场景。'
+  }
+  if (fixed) {
+    describeMode()
+    fixed.onchange = () => {
+      explicit = true
+      describeMode()
+    }
+  }
   input.oninput = () => {
+    if (fixed && !explicit) {
+      fixed.checked = input.value.trim() === value.zh ? !!subject(d) : !list.some((v) => v.zh === input.value.trim())
+      describeMode()
+    }
     for (const b of picks) {
       b.setAttribute('aria-pressed', String(list[b.dataset.pick].zh === input.value.trim()))
     }
@@ -164,10 +189,14 @@ export function field(d, k, accept) {
   on('submit', () => {
     const text = input.value.trim()
     if (!text) throw Error('请填写描述')
-    close()
-    if (text === value.zh) return
+    if (text === value.zh && (!fixed || fixed.checked === !!subject(d))) return close()
     const v = list.find((item) => item.zh === text) ?? { zh: text, en: '' }
-    accept({ ...d, fields: { ...d.fields, [k]: v }, edits: {} })
+    const next = fixed?.checked ? illustrate(d, text) : {
+      ...d, fields: { ...d.fields, [k]: v }, edits: {},
+      ...(story && subject(d) ? { locks: d.locks.filter((key) => key !== 'story'), idea: d.kind === 'text' ? text : '' } : {}),
+    }
+    close()
+    accept(next)
   })
 }
 
@@ -202,33 +231,35 @@ export function editPrompt(d, accept) {
   })
 }
 
-export function saveSeries(d, records, user, save) {
-  const names = [...new Set(records.filter((x) => x.kind === 'series').map((x) => x.name))]
+export function seriesName(title, records, mode, apply) {
+  const rows = records.filter((x) => x.kind === 'series')
+  const names = [...new Set(rows.map((x) => x.name))]
+  const rename = mode === 'rename'
+  const prompt = rename
+    ? '将更新当前系列的 ' + rows.filter((x) => x.name === title).length +
+      ' 个版本。同步后会按新名归档，旧归档保留。已分享的内容、进行中的任务和持续创作计划不变。'
+    : mode === 'save'
+    ? '只保存一份配方、参考图和提示词，不调用模型。生成图片时，每张成功的作品会自动带上配方，无需提前保存。'
+    : '用于当前草稿与下一次保存。这里不会创建系列，也不会改动已保存的作品。'
   modal(
-    '保存到系列',
-    `<label class="stack">系列名称<input id="name" maxlength="48" value="${
-      esc(d.title)
-    }" list="names"><datalist id="names">${
-      names.map((n) => `<option value="${esc(n)}"></option>`).join('')
-    }</datalist></label>
-    <div class="tags">${
-      names.slice(0, 6).map((n) => `<button data-name="${esc(n)}">${esc(n)}</button>`).join('')
-    }</div>
-    <p>同名系列会新增一个版本，保留参考、配方和提示词。${
-      user ? '启用同步后，作品和参考图副本会保存到你的 OOD。' : ''
-    }</p>
-    ${submitActions('保存版本')}`,
+    rename ? '重命名系列' : mode === 'save' ? '保存配方到我的系列' : '选择作品系列',
+    `<label class="stack">系列名称<input id="name" maxlength="48" value="${esc(title)}" ${rename ? '' : 'list="names"'}></label>
+    ${rename ? '' : `<datalist id="names">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+    <div class="tags">${names.slice(0, 6).map((n) => `<button data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>`}
+    <p>${esc(prompt)}</p>
+    ${submitActions(rename ? '确认改名' : mode === 'save' ? '保存配方' : '使用此名称')}`,
   )
-  $('#name').select()
-  for (const b of document.querySelectorAll('[data-name]')) {
-    b.onclick = () => $('#name').value = b.dataset.name
-  }
+  const input = $('#name')
+  input.select()
+  for (const b of document.querySelectorAll('[data-name]')) b.onclick = () => input.value = b.dataset.name
   on('submit', async () => {
-    const name = $('#name').value.trim()
-    if (!name) throw Error('请填写系列名')
-    await save(name)
+    const name = suggestedTitle(input.value)
+    if (!name) throw Error('请填写 1 到 48 字的系列名')
+    if (name === title && mode !== 'save') return close()
+    if (rename && names.includes(name)) throw Error('同名系列已存在，请换个名称')
+    await apply(name)
     close()
-    toast('已保存到「' + name + '」')
+    toast((rename ? '系列已改名为' : mode === 'save' ? '配方已保存到' : '新作品将保存到') + '「' + name + '」')
   })
 }
 
@@ -270,7 +301,10 @@ dialog.addEventListener('close', () => {
 
 function outputPreview(next, task) {
   if (task === 'polish') return `<p class="polished">${esc(generate(next))}</p>`
-  return (next.insight ? `<p class="insight-line">${esc(next.insight)}</p>` : '') +
+  const name = task === 'analyze' && next.kind === 'image' && !subject(next)
+    ? `<label class="stack">系列名 · 可修改<input id="ai-title" maxlength="48" value="${esc(next.title)}"></label>`
+    : ''
+  return name + (next.insight ? `<p class="insight-line">${esc(next.insight)}</p>` : '') +
     '<dl class="ai-fields">' +
     Object.entries(dimensions).map(([k, label]) => `<dt>${label}</dt><dd>${esc(next.fields[k].zh)}</dd>`)
       .join('') +
@@ -335,7 +369,7 @@ function storyEditor(el, d, board, reply) {
 export function assistant(d, os, task, accept, preference, settings, openBoard, seed) {
   if (active) return reopen()
   let series = !!seed
-  const draft = { outline: seed?.outline ?? d.idea, count: seed?.count ?? 4 }
+  const draft = { outline: seed?.outline ?? (subject(d) || d.idea), count: seed?.count ?? 4 }
   const options = { name: seed?.name, negative: seed?.negative }
   const titles = { analyze: source(d) ? '识图' : '拆解想法', vary: '创意衍生', polish: '润色提示词' }
   const root = document.createElement('div')
@@ -364,11 +398,11 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       ? d.aspect + ' · ' + (d.lang === 'zh' ? '中文' : 'English') + (d.ref ? ' · 生图时附参考图' : '') +
         (locks ? ' · 保留' + locks : '')
       : task === 'analyze'
-      ? (picture ? '从参考图提取画风、构图、光色等细节。' : '把文字想法扩展成完整配方。')
+      ? (picture ? '提取画风、构图和光色，推荐系列名。应用后仍是草稿。' : '把文字想法扩展成完整配方。')
       : task === 'vary'
       ? '衍生幅度 · ' + levels[d.level] + (locks ? '　保留' + locks : '　无锁定项') + '。' +
-        variationDirections[d.level] + '。'
-      : '根据当前配方润色' + formats[d.format] + '提示词。'
+        variationHint(d) + '。'
+      : subject(d) ? '保留原文和画风，把意象润色成可直接绘制的画面描述。' : '根据当前配方润色' + formats[d.format] + '提示词。'
     root.innerHTML = `
       <div class="seg ai-steps" aria-label="创作阶段">${
       Object.entries(titles).map(([key, label]) =>
@@ -379,12 +413,13 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         ${source(d) ? `<img src="${source(d)}" alt="">` : ''}
         <div><strong>${story && !source(d) ? '文字配方' : esc(d.title)}</strong><p>${esc(description)}</p></div>
       </div>
+      ${subject(d) && !story ? `<div class="subject-excerpt"><b>按原文作画</b>${esc(subject(d))}</div>` : ''}
       ${task === 'vary' ? `<div class="seg story-switch" aria-label="衍生方式">
         <button data-variation="single" aria-pressed="${!story}">单张创意</button>
         <button data-variation="series" aria-pressed="${!!story}">${icon('gallery')}故事系列</button>
       </div>` : ''}
       ${story ? `<div class="story-setup">
-        <div class="line"><label for="story-outline">故事经过</label><button class="btn small" data-example>填入示例</button></div>
+        <div class="line"><label for="story-outline">${subject(d) ? '按原文顺序分镜' : '故事经过'}</label><button class="btn small" data-example>填入示例</button></div>
         <textarea id="story-outline" rows="4" maxlength="1000" placeholder="谁在什么地方？发生了什么变化？最后留下了什么？">${esc(story.outline)}</textarea>
         <div class="line"><span>分镜数量</span><div class="seg" aria-label="分镜数量">${[2, 3, 4].map((n) =>
           `<button data-shots="${n}" aria-pressed="${n === story.count}">${n} 张</button>`
@@ -532,7 +567,8 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       dock.classList.add('ready')
       dock.querySelector('span').textContent = '故事分镜 · 已就绪'
       preview.hidden = false
-      const read = storyEditor(preview, d, board, reply)
+      const source = storySource(d, story.outline)
+      const read = storyEditor(preview, source, board, reply)
       controls.innerHTML = button('discard', '重写故事') +
         button('apply', '下一步 · 确认生图', 'primary', 'next')
       action('discard').onclick = async () => {
@@ -546,7 +582,6 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       action('apply').onclick = () => {
         try {
           $('#error').hidden = true
-          const source = storySource(d, story.outline)
           openBoard(source, { board: read(), options, submitted: discard }, data.query ? data.usage ?? {} : null)
         } catch (e) {
           toast(e.message)
@@ -632,7 +667,16 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         dock.classList.add('ready')
         controls.innerHTML = button('discard', '放弃结果') +
           button('apply', task === 'polish' ? '应用润色' : '应用配方', 'primary', 'check')
-        action('apply').onclick = () => finish(next, data.usage ?? {})
+        action('apply').onclick = () => {
+          const name = get('#ai-title')
+          if (!name) return finish(next, data.usage ?? {})
+          const title = suggestedTitle(name.value)
+          if (!title) {
+            name.focus()
+            return toast('请填写 1 到 48 字的系列名')
+          }
+          return finish({ ...next, title }, data.usage ?? {})
+        }
       } catch (e) {
         const canResume = !raw && data.taskId && !e.terminal
         report({ phase: raw ? '输出需要调整' : canResume ? '等待中断' : '调用未完成', ended: true })

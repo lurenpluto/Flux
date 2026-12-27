@@ -104,7 +104,7 @@ export async function renderer(context) {
       </div>
       <button class="ai-plan" data-plan>${icon('settings')}<span></span><b>设置</b>${icon('next')}</button>
       <div class="paint-options">
-        <label class="stack">保存到我的系列<input id="paint-name" maxlength="48" list="paint-names" placeholder="输入或选择系列名称">
+        <label class="stack">作品自动保存到 · 系列名<input id="paint-name" maxlength="48" list="paint-names" placeholder="输入或选择系列名称">
         <datalist id="paint-names">${
       series.map((s) => `<option value="${esc(s)}"></option>`).join('')
     }</datalist></label>
@@ -113,6 +113,7 @@ export async function renderer(context) {
       [1, 2, 3, 4].map((n) => `<button data-count="${n}">${n === 1 ? '单张' : n + ' 张'}</button>`).join('')
     }</div></div>`}
       </div>
+      <small class="paint-destination" aria-live="polite"></small>
       ${board ? `<p>每张使用独立提示词，并随作品保存整段 8 秒视频提示词。</p><ol class="board-list">${board.shots.map((shot, i) =>
         `<li><b>0${i + 1}</b><div><strong>${esc(shot.title)}</strong><p>${esc(shot.image)}</p></div></li>`
       ).join('')}</ol>` : `
@@ -159,6 +160,9 @@ export async function renderer(context) {
         ? Array(count).fill('')
         : [...fields.querySelectorAll('textarea')].map((i) => i.value)
     const preview = () => {
+      const target = names.value.trim()
+      get('.paint-destination').textContent = !target ? '请填写系列名。'
+        : (series.includes(target) ? '追加到已有系列' : '新建系列') + '「' + target + '」 · 每张成功后保存图片和配方。'
       const text = framePrompts(d, base?.value, notes(), choice.skill, board).map(({ prompt }, i) =>
         `${i + 1} / ${count}\n${prompt}`
       )
@@ -193,7 +197,7 @@ export async function renderer(context) {
       launch.disabled = !ready && !os.login
       launch.querySelector('span').textContent = os.login ? '登录 BuckyOS' : '生成 ' + count + ' 张'
       get('footer p').textContent = ready
-        ? '将依次调用 ' + count + ' 次，可能产生费用。每张完成后自动保存。'
+        ? '将依次调用 ' + count + ' 次，可能产生费用。无需另存配方。'
         : !os.user
         ? '登录 BuckyOS 后即可生图。本地可编辑、复制提示词。'
         : '本机存储不可用，请检查后重试。'
@@ -244,6 +248,7 @@ export async function renderer(context) {
           parent,
           negative: avoid.checked,
         })
+        if (!board) context.nameDraft(d, batch.name)
         story?.submitted()
         trace = callDetails(copy)
         body.oninput = null

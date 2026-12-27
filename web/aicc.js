@@ -335,6 +335,7 @@ export function aicc(os, app, user, check) {
     const structured = jsonSchema && (stage === 'vision' || stage === 'idea')
     const request = {
       ...routing,
+      ...(structured && routing.requirements ? { requirements: { ...routing.requirements, json_schema: true } } : {}),
       execution_mode: stream ? 'stream' : 'immediate',
       idempotency_key: key,
       messages: [{ role: 'user', content }],

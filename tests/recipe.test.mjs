@@ -8,11 +8,13 @@ import {
   fromImage,
   generate,
   handoff,
+  illustrate,
   keys,
   missingEnglish,
   restore,
   scope,
   start,
+  subject,
   vary,
 } from '../web/recipe.js'
 
@@ -145,4 +147,57 @@ test('只补全缺失的末尾右括号，保留文本里的引号和括号，�
     json.slice(0, -1) + ',', '{"fields":{}', JSON.stringify({ fields: { ...d.fields, light: {} } }).slice(0, -1),
   ]) assert.throws(() => read(bad))
   assert.deepEqual(fixes, [json])
+})
+
+test('识图一次返回配方和系列名，旧回复可用，修改后的名字在衍生和再次识图时保留', () => {
+  const d = fromImage('data:image/jpeg;base64,YWJj', [], '3:4', 'a'.repeat(32))
+  const fields = start(scenes[1]).fields
+  const raw = JSON.stringify({ title: '  潮声与灯塔  ', fields })
+  assert.equal(d.title, '图片灵感')
+  assert.match(handoff(d, 'analyze'), /系列名 title/)
+  const named = applyAnswer(d, raw, 'analyze')
+  assert.equal(named.title, '潮声与灯塔')
+  for (const title of [undefined, '  ', {}, 'a'.repeat(49)]) {
+    const recovered = applyAnswer(d, JSON.stringify({ title, fields }), 'analyze')
+    assert.equal(recovered.title, fields.scene.zh.split(/[，。；,]/)[0].slice(0, 24))
+  }
+  const chosen = { ...named, title: '我画过的海' }
+  for (const task of ['analyze', 'vary']) assert.equal(applyAnswer(chosen, raw, task).title, chosen.title)
+  assert.equal(restore(bundle(chosen).recipe).title, chosen.title)
+})
+
+test('按原文作画清除旧剧情与手改提示词，四档衍生、润色、导入都保持原诗和画风', () => {
+  const poem = '远上寒山石径斜 白云深处有人家。\n停车坐爱枫林晚 霜叶红于二月花'
+  const image = fromImage('data:image/jpeg;base64,YWJj', [], '3:4', '冬日')
+  const before = applyAnswer(image, JSON.stringify({ fields: start().fields, title: '冬夜来信' }), 'analyze')
+  before.edits[scope(before)] = '小猫的午茶'
+  const fixed = illustrate(before, poem)
+  assert.equal(fixed.title, before.title)
+  assert.deepEqual(fixed.locks, ['style', 'story'])
+  assert.equal(subject(restore(bundle(fixed).recipe)), poem)
+  assert.equal(before.edits[scope(before)], '小猫的午茶')
+  assert.throws(() => illustrate(before, '文'.repeat(1001)), /1000/)
+  for (const level of [0, 1, 2, 3]) {
+    const d = { ...fixed, level }
+    const brief = handoff(d, 'vary')
+    assert.match(brief, /远上寒山石径斜/)
+    assert.doesNotMatch(brief, /产生一个新创意|圣诞小镇|小猫的午茶|冬夜来信/)
+    const fields = structuredClone(scenes[1].fields)
+    fields.scene = { zh: '寒山秋径，霜林如火', en: 'Autumn path through fiery maples' }
+    const next = applyAnswer(d, JSON.stringify({ fields }), 'vary')
+    assert.equal(next.fields.story.zh, poem)
+    assert.equal(next.fields.story.en, '')
+    assert.deepEqual(next.fields.style, before.fields.style)
+    assert.equal(next.fields.scene.zh, fields.scene.zh)
+    assert.match(generate(next), /参考图仅取画风/)
+    assert.ok(generate(next).includes(poem))
+    assert.match(handoff(next, 'polish'), /禁止改写/)
+    const polished = applyAnswer(next, JSON.stringify({ zh: '薄暮红枫', en: 'Autumn maples' }), 'polish')
+    for (const lang of ['zh', 'en']) assert.ok(generate(polished, lang).includes(poem))
+    assert.equal(subject(restore(polished)), poem)
+    assert.match(generate(polished), /参考图仅取画风/)
+    assert.ok(generate(polished).includes(before.fields.style.zh))
+    assert.ok(generate(polished, 'en').includes(before.fields.style.en))
+    assert.equal(subject({ ...next, locks: ['style'] }), '')
+  }
 })

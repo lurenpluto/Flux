@@ -1,7 +1,7 @@
 import { breakdown, usageLabel } from './usage.js'
 import { icon } from './icons.js'
-import { dimensions, formats, levels, scenes, variationDirections } from './catalog.js'
-import { generate, label, missingEnglish, needsScene, scope, source, visible } from './recipe.js'
+import { dimensions, formats, levels, scenes } from './catalog.js'
+import { generate, label, missingEnglish, needsScene, scope, source, subject, variationHint, visible } from './recipe.js'
 
 export const $ = (selector) => document.querySelector(selector)
 export const esc = (v) =>
@@ -155,13 +155,14 @@ export function showPicture(d) {
 
 export function showFields(d, changes) {
   const list = visible(d)
+  $('.series-target span').textContent = d.title
   $('#fields').innerHTML = list.map((k) => {
     const lock = d.locks.includes(k)
     const name = dimensions[k]
     const text = d.fields[k].zh
     return `<div class="field ${changes.includes(k) ? 'changed' : ''}">
       <button class="edit-field" data-field="${k}" title="${esc(text)}" aria-label="编辑${name}">
-        <span class="field-label">${icon(k)}${name}</span>
+        <span class="field-label">${icon(k)}${k === 'story' ? (subject(d) ? '原文' : '故事 / 诗') : name}</span>
         <span class="value">${esc(summary(text, k))}</span>${icon('down')}
       </button>
       ${small('roll', '从内置选项中更换' + name, 'roll', `data-key="${k}" ${lock ? 'disabled' : ''}`)}
@@ -177,11 +178,11 @@ export function showFields(d, changes) {
   }).join('')
   $('.levels').innerHTML = levels.map((v, i) =>
     `<button data-level="${i}" aria-pressed="${d.level === i}" title="${
-      variationDirections[i]
+      variationHint({ ...d, level: i })
     }">${v}</button>`
   ).join('')
   const analyze = d.kind === 'text' ? '拆解想法' : '识图'
-  const first = needsScene(d) || (d.kind === 'text' && !d.insight)
+  const first = !subject(d) && (needsScene(d) || (d.kind === 'text' && !d.insight))
   for (const [action, identify] of [['ai', first], ['alternate', !first]]) {
     const el = $('[data-act="' + action + '"]')
     el.dataset.task = identify ? 'analyze' : 'vary'
@@ -205,6 +206,7 @@ export function showPrompt(d, negative, favorite) {
   checkbox.parentElement.hidden = !source(d) || negative
   const notices = []
   if (!negative) {
+    if (subject(d)) notices.push('按原文作画 · 只呈现意境，画面不写字')
     if (d.ref) notices.push('使用时请附上参考图')
     if (needsScene(d)) notices.push('已提取色板，可使用 AI 识图或手动填写场景')
     if (!d.edits[scope(d)] && d.lang === 'en' && missingEnglish(d)) {
@@ -386,7 +388,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
   $('#library').innerHTML =
     `<div class="line lib-head"><div class="group">${
       saved && series ? small('back', '所有系列', 'back') : ''
-    }<h1>${esc(title)}</h1></div><div class="group">${actions}</div></div>` +
+    }<h1>${esc(title)}</h1>${saved && series ? small('rename', '重命名系列', 'edit') : ''}</div><div class="group">${actions}</div></div>` +
     (saved && user && records.some((r) => r.kind === 'series' && (r.picture || r.video || r.recipe.photo) && (!series || series === r.name))
       ? `<div class="dl-files"><span>原图和视频自动保存到「我的文件」<small>Apps / Flux / assets 下的 Pictures 和 Videos</small></span>${button('archive', '整理作品目录','small','gallery')}</div>`
       : '') +

@@ -49,10 +49,13 @@
           <div class="group">
             <button class="icon" data-act="undo" aria-label="撤销" title="撤销"><i data-i="undo"></i></button>
             <button class="icon" data-act="redo" aria-label="重做" title="重做"><i data-i="redo"></i></button>
-            <button data-act="save" class="btn small"><i data-i="bookmark"></i>保存到系列</button>
+            <button data-act="save" class="btn small" title="单独保存一份配方，不生成图片"><i data-i="bookmark"></i>保存配方</button>
           </div>
         </div>
         <div class="paper recipe-body">
+          <button class="series-target" data-act="target" title="修改当前配方和新作品的系列名">
+            <i data-i="book"></i>系列<span></span><i data-i="edit"></i>
+          </button>
           <div id="fields"></div>
           <div class="controls">
             <div class="line variability"><span>衍生幅度</span><div class="seg levels" aria-label="衍生幅度"></div></div>

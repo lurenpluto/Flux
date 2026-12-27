@@ -57,6 +57,22 @@ export class Library {
     }
     return this.store(row)
   }
+  async renameSeries(previous, name) {
+    if (this.error) throw this.error
+    if (typeof name !== 'string' || !name.trim() || name.length > 48) throw Error('请填写 1 到 48 字的系列名')
+    name = name.trim()
+    const saved = this.records.filter((row) => row.kind === 'series')
+    const rows = saved.filter((row) => row.name === previous)
+    if (!rows.length) throw Error('系列已变化，请刷新后再试')
+    if (name === previous) return
+    if (saved.some((row) => row.name === name)) throw Error('同名系列已存在，请换个名称')
+    if (this.waiting || rows.some((row) => this.conflicts.has(row.id))) throw Error('请先处理待迁移的记录或同步冲突')
+    const changes = rows.map((row) => [row, {
+      ...row, name, stamp: crypto.randomUUID(), pending: !!this.os.remote,
+    }])
+    await this.db.replaceMany(changes)
+    for (const [, next] of changes) this.rows.set(next.id, next)
+  }
   async resolve(conflict, choice) {
     const { local, remote } = conflict
     const id = local.id

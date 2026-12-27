@@ -13,7 +13,7 @@ function fixture() {
     read: (id) => structuredClone(server.get(id)),
     prepare: (row) => ({
       obj_id: 'jobj:' +
-        createHash('sha256').update(JSON.stringify([row.recipe, row.star, row.deleted])).digest('hex'),
+        createHash('sha256').update(JSON.stringify([row.recipe, row.star, row.deleted, row.name])).digest('hex'),
     }),
     write: (row, payload, base) => {
       const current = server.get(row.id)?.rev
@@ -145,4 +145,39 @@ test('OOD 入口意外缺失时不清除本地也不重新创建', async () => {
   await assert.rejects(a.sync(), /缺少原记录/)
   assert.equal(a.rows.get('draft').recipe.idea, '原稿')
   assert.equal(server.size, 0)
+})
+
+test('重命名一次更新本机全部版本，保留对象来源，失败不改内存，远端并发进入已有冲突流程', async () => {
+  const { device } = fixture()
+  const first = device()
+  for (const name of ['图片灵感', '图片灵感', '已有']) {
+    await first.edit({ id: crypto.randomUUID(), kind: 'series', name, recipe: fromIdea('秋山'), date: 10 })
+  }
+  await first.sync()
+  const ids = first.records.filter((r) => r.name === '图片灵感').map((r) => r.id)
+  const other = device()
+  await other.sync()
+  await assert.rejects(first.renameSeries('图片灵感', '已有'), /同名/)
+  first.db.replaceMany = async () => { throw Error('另一标签页已更新') }
+  await assert.rejects(first.renameSeries('图片灵感', '秋山'), /标签页/)
+  assert.equal(first.pending, 0)
+  assert.equal(first.rows.get(ids[0]).name, '图片灵感')
+  first.db.replaceMany = async (changes) => {
+    assert.equal(changes.length, 2)
+    for (const [prev, next] of changes) {
+      assert.equal(prev.id, next.id)
+      assert.equal(prev.rev, next.rev)
+      assert.notEqual(prev.stamp, next.stamp)
+    }
+  }
+  await first.renameSeries('图片灵感', '秋山')
+  assert.equal(first.pending, 2)
+  await other.edit({ ...other.rows.get(ids[0]), name: '远山' })
+  await other.sync()
+  await first.sync()
+  assert(first.conflicts.has(ids[0]))
+  await other.sync()
+  assert.equal(other.rows.get(ids[1]).name, '秋山')
+  assert.equal(other.rows.get(ids[0]).name, '远山')
+  await assert.rejects(first.renameSeries('秋山', '新名'), /冲突/)
 })

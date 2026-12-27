@@ -278,15 +278,30 @@ function toggleStar(row) {
     ui.toast(row.star ? '已收藏到历史记录' : '已取消收藏')
   } else showLibrary(tab, records, series, filter, os.user, os.usage)
 }
+function nameDraft(recipe, title) {
+  if (recipe === d && d.title !== title) tweak({ title })
+}
+async function rename(name) {
+  const previous = series
+  if (busy) await busy
+  await library.renameSeries(previous, name)
+  series = name
+  if (d.title === previous) nameDraft(d, name)
+  refresh()
+  status()
+  schedule(0)
+}
 async function save(name) {
   if (!db) throw Error('浏览器存储不可用，请先导出创作包')
-  const r = { id: crypto.randomUUID(), kind: 'series', date: timestamp(), recipe: d, name, parent }
+  const current = d
+  const r = { id: crypto.randomUUID(), kind: 'series', date: timestamp(), recipe: { ...d, title: name }, name, parent }
   try {
     await library.edit(r)
   } finally {
     status()
   }
   records = library.records
+  nameDraft(current, name)
   schedule(0)
 }
 function pull() {
@@ -353,7 +368,7 @@ function modalTask(task, seed) {
 function showWork(r) {
   ui.artwork(r, os, () => {
     if ($('#paint').open) $('#paint').close()
-    update(r.recipe, true, true, '', r.rev?.obj_id ?? null)
+    update({ ...r.recipe, title: r.name }, true, true, '', r.rev?.obj_id ?? null)
   })
 }
 function share(name, ids, initialCaption) {
@@ -369,8 +384,7 @@ const actions = {
     share(id ? byId(id)?.name : series, id ? [id] : undefined)
   },
   film: () => films.open(tab === 'series' ? { series } : { recipe: d, parent }),
-  paint: () => painter.open(d, parent, parent && records.find((r) => r.rev?.obj_id === parent)?.name,
-    preparation.get(d)),
+  paint: () => painter.open(d, parent, d.title, preparation.get(d)),
   settings: () => settings(),
   studio: () => navigate('studio'),
   gallery: () => navigate('gallery'),
@@ -383,7 +397,9 @@ const actions = {
   expand: () => ui.expand(d),
   account: syncDialog,
   object: (b) => ui.objectDetails(byId(b.dataset.id)),
-  save: () => ui.saveSeries(d, records, os.user, save),
+  save: () => ui.seriesName(d.title, records, 'save', save),
+  target: () => ui.seriesName(d.title, records, 'target', (name) => nameDraft(d, name)),
+  rename: () => ui.seriesName(series, records, 'rename', rename),
   roll: (b) => update(inherit(vary(d, b.dataset.key))),
   lock: (b) => {
     const k = b.dataset.key
@@ -448,7 +464,7 @@ async function handle(b) {
     if (r.video) return films.play(r)
     if (r.picture) return showWork(r)
     update(
-      r.recipe,
+      r.kind === 'series' ? { ...r.recipe, title: r.name } : r.recipe,
       true,
       r.kind !== 'history',
       r.kind === 'history' ? open : '',
@@ -497,6 +513,7 @@ async function boot() {
       settings,
       showWork,
       share,
+      nameDraft,
       planStory: (seed) => modalTask('vary', seed),
       viewSeries: (name) => navigate('series', name),
       refresh: () => {

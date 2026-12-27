@@ -3,7 +3,7 @@ import test from 'node:test'
 import { artwork, paintStage, plan, prepareFrame, restoreBatch } from '../web/batch.js'
 import { validate } from '../web/objects.js'
 import { initial } from '../web/preferences.js'
-import { bundle, fromIdea, generate, parseAnswer, scope, start } from '../web/recipe.js'
+import { bundle, fromIdea, generate, illustrate, parseAnswer, scope, start } from '../web/recipe.js'
 import { readStory, still, storyBrief, storyExample, storySource, videoScript } from '../web/story.js'
 
 const board = {
@@ -115,4 +115,24 @@ test('保存的每份作品可复用本镜提示词和完整视频时间轴，�
     assert.equal(bundle(recipe).prompts.video.standalone.zh, videoScript(d, board))
   })
   assert.deepEqual(d, original)
+})
+
+test('按诗意分镜识别空格、标点与分行，单镜只带对应原句与指定画风', () => {
+  const lines = ['远上寒山石径斜', '白云深处有人家', '停车坐爱枫林晚', '霜叶红于二月花']
+  for (const outline of [lines.join('\n'), lines.join('，'), lines.join(' ').replace('家 ', '家。')]) {
+    const d = illustrate({ ...start(), ref: true }, outline)
+    const brief = storyBrief(d, { count: 4, outline })
+    assert.deepEqual(JSON.parse(brief.split('\n').at(-1)).lines, lines)
+    assert.doesNotMatch(brief, /新状态|圣诞小镇/)
+    assert.equal(JSON.parse(storyBrief(d, { count: 3, outline }).split('\n').at(-1)).lines, undefined)
+    const group = plan(d, config)
+    for (const [i, item] of group.items.entries()) {
+      assert.deepEqual(lines.filter((s) => item.prompt.includes(s)), [lines[i]])
+      assert(item.prompt.includes(d.fields.style.zh))
+    }
+    assert.deepEqual(restoreBatch(group).board, group.board)
+    const revised = storySource(d, '月落乌啼霜满天')
+    assert.equal(revised.fields.story.zh, revised.idea)
+    assert(!storyBrief(d, { outline: revised.idea, count: 2 }).includes(lines[0]))
+  }
 })

@@ -961,6 +961,46 @@ main.wrap {
   display: flex;
   flex-direction: column;
 }
+.series-target {
+  justify-content: start;
+  gap: 9px;
+  margin: 6px 14px 0;
+  padding: 10px 8px;
+  color: var(--accent);
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.series-target span {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.series-target svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.series-target svg:last-child {
+  margin-left: auto;
+}
+.subject-excerpt {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 12px 15px;
+  max-height: 9rem;
+  overflow: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.subject-excerpt b {
+  display: block;
+  color: var(--accent);
+  font-size: 13px;
+}
 #fields {
   padding: 4px 22px 0;
   flex: 1;
@@ -1368,6 +1408,9 @@ input:not([type=checkbox]),
 }
 .stack select {
   padding: 8px 12px;
+}
+.story-presets .tags {
+  margin-top: 12px;
 }
 .tags button {
   border: 1px solid var(--line);
@@ -2432,6 +2475,11 @@ body:has(#aiDock:not([hidden])) :is(#paintDock,#filmDock) {
 }
 .paint-source strong {
   font-size: 17px;
+}
+#paint .paint-destination {
+  display: block;
+  margin-top: -7px;
+  color: var(--accent);
 }
 .paint-options {
   display: grid;

@@ -302,14 +302,19 @@ export async function database(scope = 'local') {
         req.onsuccess = () => resolve(req.result)
         req.onerror = () => reject(req.error)
       }),
-    replace: (before, after) =>
+    replace(before, after) {
+      return this.replaceMany([[before, after]])
+    },
+    replaceMany: (changes) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(['library', 'revisions'], 'readwrite')
         const store = tx.objectStore('library')
         const guard = tx.objectStore('revisions')
-        if (before?.stamp) guard.delete(before.stamp)
-        guard.add({ id: after.id, stamp: after.stamp })
-        store.put(after)
+        for (const [before, after] of changes) {
+          if (before?.stamp) guard.delete(before.stamp)
+          guard.add({ id: after.id, stamp: after.stamp })
+          store.put(after)
+        }
         tx.oncomplete = () => resolve()
         tx.onabort = () =>
           reject(
