@@ -160,7 +160,7 @@ async function suite() {
   const api = (bucketClient = clientFor(token)) =>
     services(
       {
-        getZoneHostName: () => 'flux.test',
+        getZoneHostName: () => process.argv.includes('--daily') ? 'test.example' : 'flux.test',
         getAccountInfo: () => ({ user_id: user, session_token: token }),
         getBucketClient: () => bucketClient,
         getZoneServiceURL: () => endpoint + '/kapi/nfs-server',

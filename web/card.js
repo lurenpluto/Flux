@@ -20,7 +20,7 @@ export const ranges = {
 
 export function preset(layout) {
   const { direction, ink } = layouts[layout]
-  return { layout, direction, ink, x: 0, y: 0, size: 100, spacing: 153, punctuation: direction === 'horizontal', wash: 60 }
+  return { layout, direction, ink, x: 0, y: 0, size: 100, spacing: 153, punctuation: direction === 'horizontal', wash: layout === 'full' ? 82 : 60 }
 }
 
 export function newCard(text, title) {
@@ -68,6 +68,81 @@ export function cardSize(c) {
   const unit = 2160 / Math.max(w, h)
   return [w * unit, h * unit]
 }
+export function drawLetters(c, block, row, glyph, seal) {
+  const { rows, step, vertical, unit, length, left, top, blockW, blockH } = block
+  const origin = vertical ? left + blockW : top
+  const coord = (u, v) => vertical ? [origin - v * unit, top + u * unit] : [left + u * unit, origin + v * unit]
+  for (const r of rows) {
+    const title = r.kind === 'title'
+    const meta = r.kind === 'author' || r.kind === 'sign'
+    const size = r.font * unit
+    row(title, meta, size)
+    let start = (length - r.length) * (meta ? 1 : vertical ? 0 : .5)
+    for (const ch of r.letters) {
+      const [x, y] = coord(start + step * r.font / 2, r.center)
+      const punct = vertical && '。，、；：'.includes(ch)
+      glyph(ch, x + (punct ? size * .46 : 0), y - (punct ? size * .5 : 0))
+      start += step * r.font
+    }
+    if (r.seal) {
+      const [x, y] = coord(length - r.seal / 2, r.center)
+      seal(x, y, r.seal * unit)
+    }
+  }
+  if (c.placement !== 'signed' && c.seal.trim() && c.sealStyle !== 'off') {
+    const [w, h] = cardSize(c)
+    const m = Math.min(w, h), size = m * .067 * c.stamp / 100
+    const gap = m * .056 + size / 2
+    seal(c.placement === 'left' ? gap : w - gap, h - gap, size)
+  }
+}
+
+export function stampLetters(c, print) {
+  const letters = [...c.seal.trim()]
+  if (letters.length === 1) print(letters[0], 0, 0, 246, 246)
+  if (letters.length === 2) letters.forEach((ch, i) => print(ch, 0, i * 134 - 67, 232, 120))
+  if (letters.length === 3) {
+    print(letters[0], 66, 0, 121, 248)
+    print(letters[1], -66, -66, 120, 120)
+    print(letters[2], -66, 66, 120, 120)
+  }
+  if (letters.length === 4) letters.forEach((ch, i) => print(ch, i < 2 ? 65 : -65, i % 2 ? 65 : -65, 121, 121))
+}
+
+function verseRows(c, vertical, along, across, size, step) {
+  const text = inscription(c)
+  const phrases = verseLines(text)
+  const compact = vertical && !c.excerpt.length && phrases.length > 8 && !!matchPoem(text)
+  const wrap = Math.max(vertical ? 8 : 16, Math.floor(along / size / step))
+  const strip = (s) => c.punctuation ? s : s.replace(/[，。、；！？,.!?;：:]/gu, '')
+  if (compact) {
+    const lines = []
+    const target = Math.ceil(Math.sqrt(strip(text).length * along * c.spacing / (100 * step * across)))
+    for (const part of phrases) {
+      const prev = lines.at(-1)
+      if (prev && strip(prev + part).length <= target &&
+          (strip(prev).length < target * .6 || !/[。！？]$/.test(prev))) {
+        lines[lines.length - 1] += part
+      } else lines.push(part)
+    }
+    return lines.map(strip)
+  }
+  const lines = vertical || c.excerpt.length ? phrases : text.split(/(?<=[。！？!?])|[\r\n]+/u)
+  const result = []
+  for (const line of lines) {
+    const letters = [...strip(line.trim())]
+    while (letters.length > wrap) {
+      const half = Math.ceil(letters.length / Math.ceil(letters.length / wrap))
+      const stops = letters.slice(0, wrap).flatMap((ch, i) => /[，、；,:;：]/u.test(ch) ? [i + 1] : [])
+      let cut = stops.sort((a, b) => Math.abs(a - half) - Math.abs(b - half))[0] || half
+      while (cut < letters.length && /[，。、；！？,.!?;：:]/u.test(letters[cut])) cut++
+      result.push(letters.splice(0, cut).join(''))
+    }
+    result.push(letters.join(''))
+  }
+  return result
+}
+
 export function typeset(c) {
   const [width, height] = cardSize(c)
   const vertical = c.direction === 'vertical'
@@ -91,17 +166,7 @@ export function typeset(c) {
     row(text, Math.min(scale, (limit - seal - .5) / (step * Math.max(1, [...text].length))), kind, seal)
   }
   metadata(c.title, 1.36, 'title')
-  const lines = c.excerpt.length || vertical ? verseLines(inscription(c)) :
-    c.text.trim().split(/(?<=[。！？!?])|[\r\n]+/u)
-  const wrap = Math.max(vertical ? 8 : 16, Math.floor(along / size / step))
-  for (let line of lines) {
-    line = line.trim()
-    if (!c.punctuation) line = line.replace(/[，。、；！？,.!?;：:]/gu, '')
-    const letters = [...line]
-    if (!letters.length) continue
-    const length = Math.ceil(letters.length / Math.ceil(letters.length / wrap))
-    for (let i = 0; i < letters.length; i += length) row(letters.slice(i, i + length), 1, 'verse')
-  }
+  for (const line of verseRows(c, vertical, along, across, size, step)) row(line, 1, 'verse')
   if (!rows.some((r) => r.kind === 'verse')) throw Error('请为诗卡填写正文或调整选句')
   const seal = c.seal.trim() && c.sealStyle !== 'off' && c.placement === 'signed' ? 1.17 * c.stamp / 100 : 0
   const date = c.date.trim(), signature = c.signature.trim()

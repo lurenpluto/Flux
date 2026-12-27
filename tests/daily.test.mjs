@@ -21,7 +21,12 @@ import { readVote } from '../web/serial.js'
 import { publisher } from '../web/station.js'
 import { initial } from '../web/preferences.js'
 import { start } from '../web/recipe.js'
-import { modelError } from '../web/aicc.js'
+import { aicc, modelError } from '../web/aicc.js'
+import { readFile } from 'node:fs/promises'
+import { cardSize, drawLetters, typeset } from '../web/card.js'
+import { checkLettering, fullPoem, poemCard, selectionTask } from '../web/daily-poem.js'
+import { poems } from '../web/poems.js'
+import { defaultPoetry } from '../web/scenes.js'
 import { outputs } from '../web/daily-review.js'
 import { notice, worker } from '../service/runner.js'
 
@@ -32,7 +37,10 @@ const at = (iso) => Date.parse(iso + 'Z')
 const day = 86400000
 
 function fixture(patch = {}) {
-  const row = {
+  const row = patch.poetry ? {
+    id: 'scene-' + crypto.randomUUID(), kind: 'scene', name: '江南', photo: '',
+    template: defaultPoetry(start()), rev: { version: 1, obj_id: origin },
+  } : {
     id: crypto.randomUUID(),
     kind: 'series',
     name: '猫与云鲸',
@@ -109,7 +117,7 @@ function fixture(patch = {}) {
       assert.equal(choice.skill.name, '小诗')
       calls.push({ stage, messages, key })
       report({ actual: 'fake@provider', usage: { total_tokens: 50 } })
-      if (stage === 'vary') {
+      if (stage === 'vary' || stage === 'idea') {
         const fields = start().fields
         fields.style.zh = '不应替换锁定项'
         fields.scene.zh = '茶杯里的白雾'
@@ -625,6 +633,187 @@ test('发布前核对本人、发布协议、原图和范围，发帖响应丢�
   assert(!calls.includes('publish.create'))
   assert.deepEqual(await send(), { key: 'flux-' + r.id, entry: 'once' })
   assert.deepEqual(calls.slice(-3), ['object.register', 'publish.create', 'publish.task'])
+})
+
+const moon = {
+  layout: 'moon', ratio: '3:4', signature: '听雨斋题', dated: true,
+  seal: '诗中有画', sealStyle: 'red', shape: 'square', placement: 'signed',
+}
+test('随包字体覆盖整个诗词库和中文日期，缺字阻止无人值守题字，关闭印章时忽略印文', async () => {
+  const coverage = await readFile(new URL('../service/fonts/coverage.bin', import.meta.url))
+  for (const poem of poems) checkLettering(coverage, moon, poem)
+  checkLettering(coverage, { ...moon, signature: '二〇二六年十二月三十一日', seal: '🌙', sealStyle: 'off' })
+  assert.throws(() => checkLettering(coverage, { ...moon, seal: '🌙' }), /缺少/)
+})
+
+test('横竖排与三种印位共用排版，署名随款、左右角和关闭印章互斥', () => {
+  for (const layout of ['scroll', 'moon', 'album', 'full']) {
+    for (const placement of ['left', 'right', 'signed']) {
+      for (const sealStyle of ['white', 'red', 'off']) {
+        const card = poemCard(poems[1], '2026-12-27', { ...moon, layout, placement, sealStyle })
+        const [w, h] = cardSize(card)
+        const stamps = []
+        drawLetters(card, typeset(card), () => {}, () => {}, (...args) => stamps.push(args))
+        assert.equal(stamps.length, sealStyle === 'off' ? 0 : 1)
+        for (const [x, y, d] of stamps) {
+          assert(d > 0 && x > d / 2 && x < w - d / 2 && y > d / 2 && y < h - d / 2)
+          if (placement === 'left') assert(x < w * .1 && y > h * .9)
+          if (placement === 'right') assert(x > w * .9 && y > h * .9)
+        }
+      }
+    }
+  }
+})
+
+const dailyPoetry = (selection = 'rotate', card = null) => ({ selection, card, inputs: {} })
+
+test('按日期选诗，每首只画一次，再轮换。重启保留当天的原文与通知，原画只占一个名额', async () => {
+  const f = fixture({ poetry: dailyPoetry(), limit: 1 })
+  let day = '2026-09-01'
+  const runs = []
+  for (let i = 0; i < poems.length + 1; i++) {
+    const poem = selectionTask(f.p, day, runs).read()
+    assert(!runs.slice(0, poems.length - 1).some((old) => old.poem.id === poem.id))
+    runs.unshift({ day, poem, work: origin })
+    day = new Date(Date.parse(day) + 3 * 86400000).toISOString().slice(0, 10)
+  }
+  await f.tick()
+  await f.tick()
+  await f.tick(1)
+  const [r] = await f.daily.runs()
+  assert.equal(r.state, 'done', r.error)
+  assert.equal(r.schema, 'flux.run.v5')
+  assert.equal(r.config.schema, 'flux.plan.v4')
+  assert.deepEqual(f.calls.map((c) => c.stage), ['idea', 'image', 'notify'])
+  assert.equal(r.fields.story.zh, r.poem.text)
+  assert.equal(r.fields.style.zh, f.row.template.rules.style.text)
+  assert(f.calls.at(-1).payload.prompt.message.includes(fullPoem(r.poem)))
+  assert.throws(() => runKey({ ...r, caption: '不要改写原诗' }), /不符/)
+  assert.throws(() => runKey({ ...r, schema: 'flux.run.v3' }), /版本/)
+})
+
+test('库内选诗只接受当期候选，日期取创作日，调整署名重新确认分享，调整时间保留原授权', () => {
+  const f = fixture({ poetry: dailyPoetry('pick', moon), audience: 'friends' })
+  const { p } = f
+  const pick = selectionTask(p, '2026-12-31', [{ day: '2026-12-30', work: origin, poem: poems[0] }])
+  const ids = pick.format.json_schema.schema.properties.picks.items.properties.id.enum
+  assert.equal(ids.length, 24)
+  assert(!ids.includes(poems[0].id))
+  const data = (x) => JSON.stringify({ picks: [{ id: x.id, reason: '霜叶', text: '伪造原文' }] })
+  assert.throws(() => pick.read(data(poems[0])), /候选/)
+  const retried = selectionTask(p, '2026-12-31', [], pick.text)
+  assert.deepEqual(retried.format, pick.format)
+  const selected = poems.find((v) => v.id === ids[0])
+  assert.equal(pick.read(data(selected)).text, selected.text)
+  const saved = '诗画选编\njiangxue 江雪 唐 · 柳宗元 冬雪 山水 独处 千山鸟飞绝，万径人踪灭。孤舟蓑笠翁，独钓寒江雪。'
+  const resumed = selectionTask(p, '2026-12-31', [], saved)
+  assert.deepEqual(resumed.format.json_schema.schema.properties.picks.items.properties.id.enum, ['jiangxue'])
+  assert.equal(resumed.read(data(poems[1])).text, poems[1].text)
+  assert.throws(() => resumed.read(data(poems[0])), /候选/)
+  assert.equal(poemCard(poems[0], '2026-10-10', moon).date, '二〇二六年十月十日')
+  assert.equal(poemCard(poems[0], '2026-12-31', moon).date, '二〇二六年十二月三十一日')
+  const reorder = Object.fromEntries(Object.entries(moon).reverse())
+  assert.equal(edit(f, { time: '13:25', poetry: dailyPoetry('pick', reorder) }).grant, p.grant)
+  assert.notEqual(edit(f, { poetry: dailyPoetry('pick', { ...moon, signature: '甲' }) }).grant, p.grant)
+  assert.notEqual(edit(f, { theme: '晚秋' }).grant, p.grant)
+  assert.throws(() => edit(f, { poetry: dailyPoetry('pick', { ...moon, seal: '五字太长了' }) }), /排版/)
+  assert.throws(() => edit(f, { poetry: dailyPoetry('unknown') }), /诗画/)
+  assert.throws(() => edit(f, { poetry: dailyPoetry('pick'), serial: { cast: '' } }), /诗画/)
+})
+
+test('系统、策略组和指定模型分别检查联网能力，拒绝未启用或被显式禁用的路由', async () => {
+  const client = {
+    listModels: async () => ({ models: [{ exact_model: 'poet@demo', api_types: ['llm'], capabilities: {} }] }),
+    routeResolve: async () => ({ selected_exact_model: 'poet@demo' }),
+  }
+  const api = aicc({ getAiccClient: () => client }, 'app', 'alice', async () => {})
+  const model = { mode: 'model', model: 'poet@demo', policy: {} }
+  await assert.rejects(api.preview('search', initial()), /联网搜索/)
+  await assert.rejects(api.preview('search', model), /指定模型/)
+  client.listModels = async () => ({ models: [{ exact_model: 'poet@demo', api_types: ['llm'], capabilities: { web_search: true } }] })
+  assert.equal((await api.preview('search', model)).routing.web_search, true)
+  const group = { mode: 'group', group: { id: 'research', name: '联网', version: 1 }, policy: {} }
+  client.listRoutingGroups = async () => ({ groups: [{ group_id: 'research', name: '联网', version: 1 }] })
+  const route = { selected_exact_model: 'poet@demo', enabled_capabilities: ['web_search'] }
+  client.routeResolve = async () => ({ ...route, disabled_capabilities: ['web_search'] })
+  await assert.rejects(api.preview('search', group), /联网搜索/)
+  client.routeResolve = async () => route
+  const { routing } = await api.preview('search', group)
+  assert.equal(routing.route_group, 'research')
+  assert.equal(routing.logical_model, 'llm.research')
+  assert.equal(routing.requirements.web_search, true)
+  assert.equal((await api.preview('pick', initial())).routing.disable.web_search, true)
+})
+
+test('联网寻诗需出处和全诗，失败不生图，重试只重做未完成的步骤', async () => {
+  const f = fixture({ poetry: dailyPoetry('search') })
+  const poem = { ...poems[1], url: 'https://example.org/item', reason: '雪夜' }
+  const read = selectionTask(f.p, '2026-12-25', []).read
+  for (const url of ['', 'http://example.org/test', 'https://example.org/', 'https://user@example.org/x']) {
+    assert.throws(() => read(JSON.stringify({ ...poem, url })), /出处/)
+  }
+  assert.throws(() => read(JSON.stringify({ ...poem, text: poem.text + '……' })), /诗文/)
+  assert.throws(() => selectionTask(f.p, '2026-12-25', [{ poem, day: '2026-12-22', work: origin }]).read(JSON.stringify(poem)), /近期/)
+  const invoke = f.api.invoke
+  let searches = 0, ideas = 0
+  f.api.invoke = async (...args) => {
+    const value = await invoke(...args)
+    if (args[2] === 'search') return JSON.stringify(++searches === 1 ? { ...poem, url: '' } : poem)
+    return ++ideas === 1 ? '{}' : value
+  }
+  await f.tick()
+  const [bad] = await f.daily.runs()
+  assert.equal(bad.step, 'pick')
+  assert(!bad.image.sent && !bad.poem)
+  await f.retry()
+  await f.tick()
+  const [chosen] = await f.daily.runs()
+  assert.notEqual(chosen.pickKey, bad.pickKey)
+  assert.equal(chosen.step, 'interpret')
+  assert.equal(chosen.poem.text, poem.text)
+  assert(outputs(f.p, chosen).some((part) => part.text === poem.url))
+  assert(!chosen.image.sent)
+  await f.retry()
+  await f.tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.state, 'done', r.error)
+  assert.notEqual(chosen.varyKey, r.varyKey)
+  assert.equal(chosen.pickKey, r.pickKey)
+  assert.equal(searches, 2)
+  assert.equal(r.caption, fullPoem(poem))
+})
+
+test('题字失败保留原画，重试复用选诗、原画和排版快照，只发布确认的诗卡', async () => {
+  const f = fixture({ poetry: dailyPoetry('rotate', moon), audience: 'followers' })
+  const { remote } = f.api
+  const published = []
+  const file = { obj_id: 'cyfile:' + 'c'.repeat(64) }
+  remote.original = async () => new Blob(['原画'])
+  remote.prepare = async (row) => ref(row.card ? 501 : 500)
+  remote.write = async (row, rev) => { f.saved.set(row.id, { ...row, rev, file }) }
+  f.api.checkImprint = async () => {}
+  f.api.imprint = async () => { throw Error('暂时无法排版') }
+  f.api.publish = async (row, r) => {
+    published.push(row)
+    return { entry: 'poetry', key: 'flux-' + r.id }
+  }
+  await f.tick()
+  const [bad] = await f.daily.runs()
+  assert.equal(bad.step, 'typeset')
+  assert(bad.work && !bad.card.work)
+  assert.deepEqual(published, [])
+  await f.daily.save(edit(f, { time: '08:05' }))
+  f.api.imprint = async () => ({ original: new Blob(['诗卡']), width: 1620, height: 2160 })
+  await f.retry()
+  await f.tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.state, 'done', r.error)
+  assert.equal(r.card.work, ref(501).obj_id)
+  assert.equal(published.length, 1)
+  assert.equal(published[0].id, r.card.id)
+  assert.equal(published[0].parent, r.work)
+  assert.equal(published[0].card.text, r.poem.text)
+  assert.deepEqual(f.calls.map((v) => v.stage), ['idea', 'image', 'failure', 'notify'])
 })
 
 const chapter = {

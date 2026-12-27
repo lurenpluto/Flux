@@ -183,6 +183,9 @@ export async function poetrySync(device, origin) {
   assert.match(await el('#book-progress').innerText(), /512/)
   const suggestion = await p.evaluate(() => globalThis.suggestion)
   assert.equal(suggestion.messages[0].content.length, 1)
+  const ids = suggestion.response_format.json_schema.schema.properties.picks.items.properties.id.enum
+  assert.equal(ids.length, 24)
+  assert(ids.includes('shanxing'))
   assert.match(suggestion.messages[0].content[0].text, /解诗规则仅限本场景/)
   assert.match(suggestion.messages[0].content[0].text, /想画枫叶/)
   assert.equal(suggestion.logical_model, 'llm.write')
@@ -231,6 +234,7 @@ export async function poetrySync(device, origin) {
   await click('#book-ai')
   assert.equal(await el('#book-look').isChecked(), false)
   await el('#book-look').check()
+  await el('#book-wish').fill('想画枫叶')
   await click('#book-run')
   await el('[data-poem=shanxing]').waitFor()
   const vision = await p.evaluate(() => globalThis.suggestion)

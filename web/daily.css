@@ -101,7 +101,23 @@
 #daily-form label:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:2px }
 .dl-publish { display:grid; gap:7px; padding:12px 14px; border:1px solid var(--line); border-radius:14px; background:#faf9f6 }
 .dl-publish.enabled { background:var(--tint); border-color:#f4b59f }
-#daily-form .dl-publish small { line-height:1.6 }
+#daily-form .dl-publish small,.dl-poem-setting small { line-height:1.6 }
+#daily-form [hidden],.dl-poem-inputs:empty { display:none !important }
+.dl-poem-inputs,.dl-poem-setting { display:grid; gap:8px; min-width:0 }
+#daily-form :is(.dl-poem-inputs,.dl-poem-setting) textarea { margin:0 }
+.dl-imprint { background:#f8f5ed; padding:16px; border:1px solid #e9e2d6; border-radius:16px }
+.dl-proof { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:14px; align-items:center; margin-top:6px }
+.dl-proof figure { margin:0; text-align:center }
+.dl-proof canvas { width:100%; max-width:226px; height:auto; box-shadow:0 5px 16px #5743291f }
+.dl-proof figcaption { font-size:12px; color:#7c6b55; margin-top:8px }
+.dl-wide { grid-column:1/-1 }
+.dl-poem-meta { margin:8px 0; font-size:13px; color:#74634c; line-height:1.6; overflow-wrap:anywhere }
+@media(max-width:550px) {
+  .dl-proof { grid-template-columns:minmax(0,1fr) }
+  .dl-proof canvas { max-width:174px }
+  #daily .lib-head { flex-wrap:wrap; gap:8px }
+  #daily .lib-head .group,.scene-card .group { flex-wrap:wrap }
+}
 #daily-form .dl-notes[hidden] { display:none }
 #daily-form .dl-notes textarea { margin-top:0 }
 .dl-files { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; color:#64635d; font-size:13px; margin:12px 0 18px; padding:12px 0 }

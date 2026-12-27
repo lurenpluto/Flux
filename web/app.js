@@ -535,7 +535,7 @@ async function boot() {
     os, library, preference, settings, current: () => d,
     apply: (next) => update(next, true, true, '', null),
     change: (next) => update(inherit(next)),
-    saved, card,
+    saved, card, dailyPoem: (id) => daily.poetry(id),
     sync: syncDialog,
   })
   poetry.restoreSession(d, snapshot)
@@ -576,7 +576,7 @@ async function boot() {
     warn(e)
     $('[data-act="film"]').disabled = true
   }
-  daily = dailyUI({ os, library, preference, navigate, synchronize, share, toast: ui.toast, copy: ui.copy })
+  daily = dailyUI({ os, library, preference, navigate, synchronize, share, toast: ui.toast, copy: ui.copy, newScene: poetry.newScene })
   $('#loading').hidden = true
   navigate(daily.deepLink ? 'daily' : 'studio')
   status()

@@ -15,5 +15,8 @@
     "probe": "node scripts/deploy-ood.mjs --probe",
     "test:notify-ui": "node tests/notify-ui.mjs",
     "test:notify": "node scripts/notify-dv.ts"
+  },
+  "dependencies": {
+    "@resvg/resvg-wasm": "2.6.2"
   }
 }

@@ -36,6 +36,34 @@
 .book-index {
   overflow: auto;
 }
+.book-query {
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.book-query input, .book-query select {
+  min-width: 0;
+  width: 100%;
+  font-size: 14px;
+}
+.book-query select {
+  height: 44px;
+  padding-inline: 10px;
+  color: inherit;
+  background-color: #fafaf8;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#book-scope, #book-count {
+  color: #737367;
+  font-size: 13px;
+}
+#book-count {
+  margin-left: auto;
+  white-space: nowrap;
+}
 #book-filter, #book-guide {
   display: grid;
   gap: 10px;
@@ -53,7 +81,7 @@
 }
 #book-list button {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px;
   border-radius: 11px;
   text-align: left;
@@ -192,7 +220,16 @@
     padding: 11px 14px;
     gap: 8px;
   }
+  .book-query {
+    margin-bottom: 0;
+    grid-template-columns: 42% minmax(0, 1fr);
+  }
+  .book-query input, .book-query select {
+    padding-inline: 7px;
+    font-size: 13px;
+  }
   #book-list {
+    margin-top: 0;
     flex-basis: 115px;
   }
   #book-list button {
@@ -206,7 +243,7 @@
     font-size: 20px;
   }
   .book-page article p {
-    font-size: 16px;
+    font-size: clamp(14px, 4.3vw, 16px);
     line-height: 1.8;
   }
   .book-page article {

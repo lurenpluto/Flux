@@ -1,8 +1,11 @@
+import { checkPoemRun, checkPoetry, dailyRecipe } from './daily-poem.js'
+import { isScene, sceneFields } from './scenes.js'
+import { poems } from './poems.js'
 import { checkSerialRun, lastEpisode, routes } from './serial.js'
 import { levels } from './catalog.js'
 import { voices } from './caption.js'
 import { keys, visible } from './recipe.js'
-import { validateChoice } from './preferences.js'
+import { initial, validateChoice } from './preferences.js'
 
 const uuid = (s) => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s)
 const work = (s) => typeof s === 'string' && /^jobj:[0-9a-f]{64}$/.test(s)
@@ -12,17 +15,20 @@ const date = (s) =>
 const states = ['queued', 'running', 'failed', 'done']
 export const steps = {
   source: '读取配方',
+  pick: '选取诗词',
+  interpret: '解诗入画',
   vary: '创意衍生',
   render: '生成图片',
   save: '保存到系列',
+  typeset: '题字与钤印',
   caption: '撰写文案',
   publish: '发布到 HomeStation',
   notify: '发送通知',
   done: '已完成',
 }
 export const audiences = { manual: '手动分享', friends: '好友可见', followers: '关注者可见', public: '公开' }
-const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2', 'flux.plan.v3'].includes(p?.schema)
-const snapshotRun = (r) => ['flux.run.v3', 'flux.run.v4'].includes(r.schema)
+const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2', 'flux.plan.v3', 'flux.plan.v4'].includes(p?.schema)
+const snapshotRun = (r) => ['flux.run.v3', 'flux.run.v4', 'flux.run.v5'].includes(r.schema)
 export const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 
 export function localTime(zone, now = Date.now()) {
@@ -41,7 +47,7 @@ export function localTime(zone, now = Date.now()) {
 
 export function planKey(p) {
   if (
-    !isPlan(p) || !uuid(p.id) || !uuid(p.source) || !work(p.work) ||
+    !isPlan(p) || !uuid(p.id) || !(p.schema === 'flux.plan.v4' ? isScene(p.source) : uuid(p.source)) || !work(p.work) ||
     typeof p.name !== 'string' || !p.name.trim() || p.name.length > 48 ||
     typeof p.theme !== 'string' || p.theme.length > 240 ||
     !Number.isSafeInteger(p.since) || p.since <= 0 || !Number.isInteger(p.level) || !levels[p.level] ||
@@ -56,6 +62,8 @@ export function planKey(p) {
   ) {
     throw Error('创作计划无效，请检查配方、时间和每月上限')
   }
+  if (p.schema === 'flux.plan.v4') checkPoetry(p)
+  else if (p.poetry) throw Error('计划版本与诗画设置不匹配')
   if (p.schema === 'flux.plan.v3') {
     if (
       !uuid(p.serial?.id) || typeof p.serial.cast !== 'string' || p.serial.cast.length > 600 ||
@@ -66,7 +74,7 @@ export function planKey(p) {
     if (
       typeof p.audience !== 'string' || typeof p.captionNotes !== 'string' || p.captionNotes.length > 240 ||
       !Object.hasOwn(audiences, p.audience) ||
-      (p.audience === 'manual' ? p.grant !== undefined : p.caption === 'off' || !uuid(p.grant))
+      (p.audience === 'manual' ? p.grant !== undefined : !p.poetry && p.caption === 'off' || !uuid(p.grant))
     ) {
       throw Error('请检查文案要点和自动分享的可见范围')
     }
@@ -78,7 +86,7 @@ export function planKey(p) {
   }
   localTime(p.zone)
   for (const k of ['vary', 'paint', 'caption']) validateChoice(p.choices?.[k])
-  return 'daily/plans/' + p.id
+  return (p.poetry ? 'daily/poetry/plans/' : 'daily/plans/') + p.id
 }
 
 function snapshot({ rev, legacy, ...plan }) {
@@ -110,6 +118,7 @@ export function runPlan(p, r) {
     caption,
     voice,
     serial: original.serial,
+    poetry: original.poetry,
     captionNotes: original.captionNotes ?? '',
   }
 }
@@ -122,8 +131,16 @@ export function shareAudience(p, r) {
   ) return p.audience
 }
 
+function samePoetry(a, b) {
+  const sorted = (_, v) => v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted)
+}
+
 export function createPlan(row, values, preference, now = Date.now(), current) {
-  if (row?.kind !== 'series' || row.deleted || row.pending || !row.rev || row.recipe.format !== 'image') {
+  const poetry = values.poetry
+  if (poetry) {
+    if (row?.kind !== 'scene' || row.deleted || row.pending || !row.rev) throw Error('请选择已同步到 OOD 的诗画场景')
+  } else if (row?.kind !== 'series' || row.deleted || row.pending || !row.rev || row.recipe.format !== 'image') {
     throw Error('请选择已同步到 OOD 的图片配方或作品')
   }
   if (current) {
@@ -140,24 +157,36 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
     captionNotes: (values.captionNotes ?? '').trim(),
     name: values.name.trim(),
     theme: values.theme.trim(),
-    schema: values.serial ? 'flux.plan.v3' : 'flux.plan.v2',
+    schema: poetry ? 'flux.plan.v4' : values.serial ? 'flux.plan.v3' : 'flux.plan.v2',
     id: crypto.randomUUID(),
     status: 'active',
     since: now,
     source: row.id,
     work: row.rev.obj_id,
     choices: structuredClone({
-      vary: preference('vary'),
-      paint: preference(row.recipe.ref ? 'remix' : 'render'),
-      caption: preference(['image', 'both'].includes(values.caption) ? 'captionVision' : 'caption'),
+      ...(poetry && poetry.selection !== 'rotate' ? { pick: preference(poetry.selection) } : {}),
+      vary: preference(poetry ? 'idea' : 'vary'),
+      paint: preference((poetry ? row.photo : row.recipe.ref) ? 'remix' : 'render'),
+      caption: poetry ? initial() : preference(['image', 'both'].includes(values.caption) ? 'captionVision' : 'caption'),
     }),
+  }
+  if (poetry) {
+    plan.poetry = { ...poetry, scene: row.name, reference: !!row.photo }
+    plan.level = row.template.level
+    plan.locks = ['story', ...sceneFields.filter((k) => row.template.rules[k].mode !== 'free')]
+    plan.voice = Object.keys(voices)[0]
+    plan.caption = 'off'
+    plan.captionNotes = ''
+    dailyRecipe(row, plan, poems[0], plan.id)
   }
   if (values.serial) {
     plan.serial = { id: current?.serial?.id ?? crypto.randomUUID(), cast: values.serial.cast.trim() }
   } else delete plan.serial
   if (audience !== 'manual') {
     plan.grant = current?.audience === audience &&
-        !!current.serial === !!plan.serial && current.grant || crypto.randomUUID()
+        !!current.serial === !!plan.serial &&
+        (!poetry || samePoetry(current.poetry, plan.poetry) && current.theme === plan.theme) &&
+        current.grant || crypto.randomUUID()
   } else delete plan.grant
   if (current) {
     plan.id = current.id
@@ -173,13 +202,13 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
   }
   planKey(plan)
   if (plan.end && plan.end < localTime(plan.zone, now).day) throw Error('结束日期已过')
-  if (visible(row.recipe).every((k) => plan.locks.includes(k))) throw Error('至少保留一个可变化的配方字段')
+  if (!poetry && visible(row.recipe).every((k) => plan.locks.includes(k))) throw Error('至少保留一个可变化的配方字段')
   return plan
 }
 
 export function runKey(r) {
   if (
-    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3', 'flux.run.v4'].includes(r?.schema) || !uuid(r.plan) ||
+    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3', 'flux.run.v4', 'flux.run.v5'].includes(r?.schema) || !uuid(r.plan) ||
     !uuid(r.id) ||
     !date(r.day) ||
     !states.includes(r.state) || typeof r.step !== 'string' || !Object.hasOwn(steps, r.step) ||
@@ -187,12 +216,13 @@ export function runKey(r) {
     !uuid(r.image?.id) || !uuid(r.image.key) || !uuid(r.varyKey) || !uuid(r.captionKey) ||
     !r.calls || typeof r.calls !== 'object' || Array.isArray(r.calls) ||
     Object.entries(r.calls).some(([k, c]) =>
-      !['vary', 'render', 'caption'].includes(k) || !c || typeof c !== 'object'
+      !['vary', 'render', 'caption', 'interpret', 'pick'].includes(k) || !c || typeof c !== 'object'
     ) ||
     typeof r.image.sent !== 'boolean' || (r.caption != null && typeof r.caption !== 'string') ||
     (r.work && !work(r.work)) || !Number.isSafeInteger(r.updated)
   ) throw Error('创作记录无法识别')
   checkSerialRun(r)
+  checkPoemRun(r, uuid, work)
   if (snapshotRun(r)) {
     planKey(r.config)
     if (
@@ -221,12 +251,13 @@ export function runKey(r) {
       throw Error('无法识别生图方式')
     }
   }
-  return 'daily/runs/' + r.plan + '/' + r.day
+  return (r.schema === 'flux.run.v5' ? 'daily/poetry/runs/' : 'daily/runs/') + r.plan + '/' + r.day
 }
 
 export function newRun(p, day, now = Date.now()) {
   return {
-    schema: p.serial ? 'flux.run.v4' : 'flux.run.v3',
+    schema: p.poetry ? 'flux.run.v5' : p.serial ? 'flux.run.v4' : 'flux.run.v3',
+    ...(p.poetry ? { pickKey: crypto.randomUUID(), ...(p.poetry.card ? { card: { id: crypto.randomUUID() } } : {}) } : {}),
     config: snapshot(p),
     timeline: [],
     id: crypto.randomUUID(),
@@ -364,8 +395,8 @@ export function retryRun(r, now = Date.now(), model = '') {
     error: '',
   }
   if (model && !canChangeModel(r)) throw Error('已有生图请求尚未确认，不能切换模型')
-  if (r.terminal && ['vary', 'caption'].includes(r.step)) {
-    issue[r.step + 'Key'] = crypto.randomUUID()
+  if (r.terminal && ['vary', 'caption', 'pick', 'interpret'].includes(r.step)) {
+    issue[r.step === 'interpret' ? 'varyKey' : r.step + 'Key'] = crypto.randomUUID()
     delete issue.calls[r.step]
   }
   if (canChangeModel(r)) {
@@ -427,14 +458,14 @@ export function dailyStore({ known, call, encode, register, objects, read }) {
   }
   return {
     save,
-    plans: () => list('daily/plans/'),
+    plans: async () => (await Promise.all([list('daily/plans/'), list('daily/poetry/plans/')])).flat(),
     plan: (p) => get(planKey(p)),
     run: (r) => get(runKey(r)),
-    runs: async (p) => (await list('daily/runs/' + p.id + '/')).sort((a, b) => b.day.localeCompare(a.day)),
-    source: (p) => read(p.source, { obj_id: p.work }, 'works/' + p.work),
-    async entry(id) {
-      const current = await known(objects, 'entries/' + id)
-      return current ? read(id, current) : null
+    runs: async (p) => (await list((p.poetry ? 'daily/poetry/runs/' : 'daily/runs/') + p.id + '/')).sort((a, b) => b.day.localeCompare(a.day)),
+    source: (p) => read(p.source, { obj_id: p.work }, (p.poetry ? 'scene-versions/' : 'works/') + p.work),
+    async entry(id, card = false) {
+      const current = await known(objects, (card ? 'cards/' : 'entries/') + id)
+      return current ? read(id, { ...current, card }) : null
     },
   }
 }

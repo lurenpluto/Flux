@@ -5,12 +5,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = fileURLToPath(new URL('../dist/', import.meta.url))
 const mime = {
   '.html': 'text/html',
+  '.txt': 'text/plain; charset=utf-8',
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.webp': 'image/webp',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
+  '.bin': 'application/octet-stream',
 }
 export function serve(port = 0) {
   return createServer(async (req, res) => {

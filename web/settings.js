@@ -8,7 +8,8 @@ import {
   parseSkill,
   policySummary,
   sameGroup,
-  stages,
+  planStages as stages,
+  stages as globalStages,
   validateChoice,
 } from './preferences.js'
 
@@ -36,9 +37,9 @@ const option = (label, value) => new Option(label, String(value))
 export function openSettings(os, first, read, commit, onSaved, planStages, scope = '计划') {
   const dialog = $('#settings')
   const get = (s) => dialog.querySelector(s)
-  const keys = planStages ?? Object.keys(stages)
+  const keys = planStages ?? Object.keys(globalStages)
   const stageInfo = (k) => {
-    if (scope === '场景' && k === 'idea') return { ...stages[k], title: '解诗', hint: '理解原诗意象、时令和情感，设计画面。' }
+    if (['场景', '诗画计划'].includes(scope) && k === 'idea') return { ...stages[k], title: '解诗', hint: '理解原诗意象、时令和情感，设计画面。' }
     if (scope === '场景' && k === 'vary') return { ...stages[k], title: '编排组画', hint: '按原文顺序为每幅画安排景物、视角与构图。' }
     return stages[k]
   }

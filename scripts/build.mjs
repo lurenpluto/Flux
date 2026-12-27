@@ -9,6 +9,7 @@ const out = join(root, 'dist')
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'sdk'), { recursive: true })
 await cp(join(root, 'web'), out, { recursive: true })
+await copyFile(join(root, 'service/fonts/coverage.bin'), join(out, 'flux-song.bin'))
 const done = new Set()
 async function include(name) {
   if (done.has(name)) return
@@ -27,6 +28,10 @@ console.log('Flux · ' + done.size + ' BuckyOS SDK modules · ' + out)
 
 const bundle = join(root, '.local/script')
 await rm(bundle, { recursive: true, force: true })
+await mkdir(join(bundle, 'vendor'), { recursive: true })
+for (const name of ['index.mjs', 'index_bg.wasm']) {
+  await copyFile(join(root, 'node_modules/@resvg/resvg-wasm', name), join(bundle, 'vendor', name))
+}
 await mkdir(join(bundle, 'sdk'), { recursive: true })
 await cp(out, join(bundle, 'web'), { recursive: true })
 await cp(join(root, 'service'), join(bundle, 'service'), { recursive: true })

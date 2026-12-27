@@ -1,4 +1,4 @@
-import { cardSize, faces, inks, typeset } from './card.js'
+import { cardSize, drawLetters, faces, inks, stampLetters, typeset } from './card.js'
 
 function surface(w, h) {
   const canvas = document.createElement('canvas')
@@ -162,7 +162,6 @@ function stamp(c) {
   const tile = surface(size, size)
   const ctx = tile.getContext('2d')
   const red = c.sealStyle === 'red', round = c.shape === 'round'
-  const letters = [...c.seal.trim()]
   const rng = random(98)
   ctx.fillStyle = ctx.strokeStyle = '#b33824'
   ctx.lineWidth = 15
@@ -189,14 +188,7 @@ function stamp(c) {
     ctx.fillText(ch, a.actualBoundingBoxLeft - width / 2, a.actualBoundingBoxAscent - height / 2)
     ctx.restore()
   }
-  if (letters.length === 1) print(letters[0], 0, 0, 246, 246)
-  if (letters.length === 2) letters.forEach((ch, i) => print(ch, 0, i * 134 - 67, 232, 120))
-  if (letters.length === 3) {
-    print(letters[0], 66, 0, 121, 248)
-    print(letters[1], -66, -66, 120, 120)
-    print(letters[2], -66, 66, 120, 120)
-  }
-  if (letters.length === 4) letters.forEach((ch, i) => print(ch, i < 2 ? 65 : -65, i % 2 ? 65 : -65, 121, 121))
+  stampLetters(c, print)
   ctx.resetTransform()
   ctx.globalCompositeOperation = 'destination-out'
   for (let i = 0; i < 3200; i++) {
@@ -217,7 +209,7 @@ function impress(ctx, c, x, y, size) {
 }
 
 function lettering(ctx, c, block) {
-  const { rows, step, vertical, unit, length, left, top, blockW, blockH } = block
+  const { unit, left, top, blockW, blockH } = block
   const dark = c.ink === 'white' || c.ink === 'gold'
   const cx = left + blockW / 2, cy = top + blockH / 2
   ctx.save()
@@ -231,30 +223,16 @@ function lettering(ctx, c, block) {
   ctx.fillStyle = g
   ctx.fillRect(-2, -2, 4, 4)
   ctx.restore()
-  const origin = vertical ? left + blockW : top
-  const coord = (u, v) => vertical ? [origin - v * unit, top + u * unit] : [left + u * unit, origin + v * unit]
   ctx.fillStyle = inks[c.ink]
   ctx.textAlign = 'center'
-  for (const r of rows) {
-    const title = r.kind === 'title'
-    const meta = r.kind === 'author' || r.kind === 'sign'
-    const size = r.font * unit
+  let baseline, size
+  drawLetters(c, block, (title, meta, fontSize) => {
+    size = fontSize
     ctx.font = (title ? 'bold ' : '') + size + 'px ' + faces[c.font][1]
     const metrics = ctx.measureText('山')
-    const baseline = (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2
-    let start = (length - r.length) * (meta ? 1 : vertical ? 0 : .5)
+    baseline = (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2
     ctx.globalAlpha = meta ? .88 : 1
-    for (const ch of r.letters) {
-      const [x, y] = coord(start + step * r.font / 2, r.center)
-      const punct = vertical && '。，、；：'.includes(ch)
-      ctx.fillText(ch, x + (punct ? size * .46 : 0), y + baseline - (punct ? size * .5 : 0), size)
-      start += step * r.font
-    }
-    if (r.seal) {
-      const [x, y] = coord(length - r.seal / 2, r.center)
-      impress(ctx, c, x, y, r.seal * unit)
-    }
-  }
+  }, (ch, x, y) => ctx.fillText(ch, x, y + baseline, size), (x, y, d) => impress(ctx, c, x, y, d))
 }
 
 export function cardRenderer(canvas) {
@@ -277,11 +255,6 @@ export function cardRenderer(canvas) {
     ctx.save()
     lettering(ctx, card, block)
     ctx.restore()
-    if (card.placement !== 'signed' && card.seal.trim() && card.sealStyle !== 'off') {
-      const m = Math.min(w, h), size = m * .067 * card.stamp / 100
-      const gap = m * .056 + size / 2
-      impress(ctx, card, card.placement === 'left' ? gap : w - gap, h - gap, size)
-    }
     return block
   }
 }

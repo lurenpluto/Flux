@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { bucket, buckyos } from '../dist/sdk/browser.mjs'
 import { composerLink, publisher } from '../web/station.js'
+import { fullPoem } from '../web/daily-poem.js'
+import { poems } from '../web/poems.js'
 
 const output = resolve('test-results')
 const desktop = resolve(process.env.FLUX_DESKTOP || '../buckyos/src/frame/desktop')
@@ -66,9 +68,7 @@ try {
   const assets = bucket.userBucketId(app, user, 'assets')
   const rows = []
   const targets = new Map()
-  for (const scene of ['snow', 'canal', 'coast', 'train']) {
-    const name = scene + '.webp', mime = 'image/webp'
-    const bytes = await readFile('web/scenes/' + name)
+  async function upload(name, mime, bytes) {
     const { obj_id } = await client.putBytes(assets, name, bytes, { contentType: mime, if_none_match: '*' })
     const proof = await fetch(store + '/ndm/v1/store/get_object', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -82,10 +82,19 @@ try {
     assert.equal(registered.object.mime, mime)
     assert.equal(registered.object.size, bytes.length)
     targets.set(obj_id, target.key)
-    rows.push({ picture: { mime }, file: { obj_id, mime, size: bytes.length } })
+    return { id: crypto.randomUUID(), picture: { mime }, file: { obj_id, mime, size: bytes.length } }
+  }
+  for (const scene of ['snow', 'canal', 'coast', 'train']) {
+    const name = scene + '.webp'
+    rows.push(await upload(name, 'image/webp', await readFile('web/scenes/' + name)))
   }
   console.log('PASS 独立 NFS 和 HomeStation 确认四张 Flux 原图的对象 ID、类型与大小')
   const sdk = process.env.BUCKYOS_SDK_TOOL || '/opt/buckyos/libexec/buckyos-tool'
+  await mkdir(output, { recursive: true })
+  execFileSync(process.env.FLUX_DENO || join(sdk, 'runtime/deno'), [
+    'run', '--cached-only', '--no-lock', '--allow-read=./.local/script', '--allow-write=test-results', 'tests/poem-cards.mjs',
+  ], { stdio: 'inherit' })
+  const card = await upload('poem.png', 'image/png', await readFile(join(output, 'daily-poem-moon.png')))
   const { exports } = JSON.parse(await readFile(join(sdk, 'package.json')))
   const alias = Object.entries(exports).filter(([, v]) => v.import).map(([name, v]) => ({
     find: new RegExp('^buckyos' + name.slice(1) + '$'), replacement: join(sdk, v.browser?.import || v.import),
@@ -176,7 +185,7 @@ try {
   const remote = {
     author: { user },
     async verifyPicture(row) {
-      const binding = await client.get(assets, 'snow.webp')
+      const binding = await client.get(assets, row === card ? 'poem.png' : 'snow.webp')
       assert.equal(binding.obj_id, row.file.obj_id)
     },
   }
@@ -194,6 +203,17 @@ try {
   assert.equal(posts[0].input.text, r.caption)
   assert.equal(posts[0].input.attachments[0].object, rows[0].file.obj_id)
   console.log('PASS 独立 HomeStation 协议核对、好友可见图文、同键重发与回执查询（测试站使用暂存桶登记附件）')
+  const poem = fullPoem(poems.find((p) => p.id === 'fengqiao'))
+  const daily = { id: crypto.randomUUID(), image: { id: rows[1].id }, card: { id: card.id },
+    caption: poem, timeline: [{ step: 'publish' }] }
+  const receipt = await publish(card, daily, 'friends', async () => true)
+  assert(receipt.entry && receipt.entry !== first.entry)
+  const post = posts.at(-1).input
+  assert.equal(post.text, poem)
+  assert.equal(post.attachments.length, 1)
+  assert.equal(post.attachments[0].id, card.id)
+  assert.equal(post.attachments[0].object, card.file.obj_id)
+  console.log('PASS 独立 HomeStation 接收后台排版的 PNG 诗卡和全诗，附件指向成品')
 } catch (error) {
   if (page) {
     console.error(await page.locator('[data-testid=hs-strip-item] img').evaluateAll((imgs) =>

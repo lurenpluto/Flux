@@ -1,0 +1,11 @@
+Flux Song is a renamed subset of Noto Serif CJK SC Regular 2.003.
+Copyright 2017-2024 Adobe (http://www.adobe.com/). Licensed under the SIL
+Open Font License, Version 1.1 (OFL.txt). Source: https://github.com/notofonts/noto-cjk
+Subset from face 2 of the NotoSerifCJK-Regular.ttc in BuckyOS ext-core.
+Retained Unicode characters and punctuation, removed hinting and layout
+features, and renamed the family. coverage.bin is its Unicode coverage bitset.
+
+The Script App includes unmodified index.mjs and index_bg.wasm from
+@resvg/resvg-wasm 2.6.2 under MPL-2.0 (MPL-2.0.txt).
+Package: https://www.npmjs.com/package/@resvg/resvg-wasm/v/2.6.2
+Source code: https://github.com/yisibl/resvg-js

@@ -69,6 +69,12 @@ export function outputs(p, r, recipe) {
     add('剧情记忆', e.memory)
     add('下一章备选', e.options.join('\n'))
   }
+  if (r.pickInstruction) add('选诗指令', withSkill(r.pickInstruction, p.choices.pick?.skill))
+  if (r.poem) {
+    add('全诗', r.caption)
+    add('选诗理由', r.poem.reason)
+    add('出处 · AI 提供，未经核验', r.poem.url)
+  }
   add('生图提示词', r.image.prompt || r.image.positive)
   if (r.image.prompt && r.image.positive !== r.image.prompt) add('不含 Skill 的提示词', r.image.positive)
   if (r.image.prompt) add('负面提示词', r.negative || (recipe && generate(recipe, 'negative')))
@@ -86,8 +92,10 @@ export function outputs(p, r, recipe) {
     )
     add('配方 JSON', JSON.stringify({ fields: r.fields, insight: r.insight || '' }, null, 2))
   }
-  if (r.instruction) add('衍生指令', withSkill(r.instruction, p.choices.vary.skill))
+  if (r.instruction) add(p.poetry ? '解诗指令' : '衍生指令', withSkill(r.instruction, p.choices.vary.skill))
   if (r.archive) add('我的文件 · 原图路径', 'Apps/Flux/assets/' + r.archive)
+  if (r.card?.archive) add('我的文件 · 诗卡路径', 'Apps/Flux/assets/' + r.card.archive)
+  if (p.poetry) return list
   add('文案指令', r.captionInstruction)
   for (const [i, line] of (r.captions ?? (r.caption ? [r.caption] : [])).entries()) {
     add(i === 0 ? '作品文案' : '候选文案 ' + (i + 1), line)
@@ -200,23 +208,25 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
     }
   }
   function renderOutputs() {
-    const old = get('textarea')
     const parts = outputs(p, r, recipe)
     const ref = stage === 'remix'
-    const position = Math.max(0, parts.findIndex((v) => v.label === get('[data-part]')?.value))
-    panel.innerHTML =
-      `<div class="dl-field-row"><label class="stack"><select data-part aria-label="选择中间结果">
-      ${
-        parts.map(({ label }, i) => `<option ${position === i ? 'selected' : ''}>${label}</option>`).join('')
-      }</select></label>
-      <button class="btn small" data-copy-part>${icon('copy')}复制</button></div>
-      <textarea class="dl-text" readonly rows="8" aria-label="中间结果内容" spellcheck="false"></textarea>
-      <p class="sub" data-help></p>`
+    if (!get('[data-part]')) {
+      panel.innerHTML =
+        `<div class="dl-field-row"><label class="stack"><select data-part aria-label="选择中间结果"></select></label>
+        <button class="btn small" data-copy-part>${icon('copy')}复制</button></div>
+        <textarea class="dl-text" readonly rows="8" aria-label="中间结果内容" spellcheck="false"></textarea>
+        <p class="sub" data-help></p>`
+    }
+    const select = get('[data-part]')
+    const selected = select.value
+    select.replaceChildren(...parts.map(({ label }) => new Option(label, label, false, label === selected)))
     const area = get('textarea')
     const fill = () => {
-      const part = parts[get('[data-part]').selectedIndex]
-      area.value = part.text
-      area.scrollTop = 0
+      const part = parts[select.selectedIndex]
+      if (area.value !== part.text) {
+        area.value = part.text
+        area.scrollTop = 0
+      }
       feedback.textContent = ''
       get('[data-help]').textContent = [
         r.aspect || recipe?.aspect,
@@ -224,14 +234,10 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
         /指令|生图提示词/.test(part.label) ? '复制前请确认内容，指令中可能包含 Skill 正文。' : '',
       ].filter(Boolean).join(' · ')
     }
-    get('[data-part]').onchange = fill
+    select.onchange = fill
     fill()
     const button = get('[data-copy-part]')
     button.onclick = () => put(area.value, button)
-    if (old && old.value === area.value) {
-      area.setSelectionRange(old.selectionStart, old.selectionEnd, old.selectionDirection)
-      area.scrollTop = old.scrollTop
-    }
   }
   function renderTrace() {
     const prior = get('.dl-trace')
@@ -275,6 +281,8 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
         : '自动发布已关闭或可见范围已变化。此操作仅完成记录，不再提交发布。'
       : r.step === 'notify'
       ? '只重发作品通知，不调用 AI。'
+      : r.step === 'typeset'
+      ? '已有原画和全诗，继续排版诗卡，不再调用 AI。'
       : r.step === 'caption'
       ? '原图已保存，只补写文案，完成后按计划通知。'
       : r.image.sent
@@ -303,7 +311,7 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
         ? '<p class="sub">计划仅允许本地模型，将继续使用原策略。</p>'
         : ''
     }
-      ${r.step !== 'notify' ? '<p class="sub">后续 AI 调用可能计费。确认前请核对模型和任务状态。</p>' : ''}
+      ${!['notify', 'typeset', 'publish'].includes(r.step) ? '<p class="sub">后续 AI 调用可能计费。确认前请核对模型和任务状态。</p>' : ''}
       <button class="btn primary" data-confirm-retry>${icon('roll')}确认${retryTitle(r)}</button>`
     const submit = get('[data-confirm-retry]')
     const picker = get('[data-model]')
@@ -342,8 +350,9 @@ export function dailyReview({ p, r, view, store, os, copy, onSave, onClose }) {
       picker.options.length = 1
       try {
         if (!stage) {
-          recipe = (await store.source(p)).recipe
-          stage = recipe.ref ? 'remix' : 'render'
+          const row = await store.source(p)
+          recipe = row.recipe
+          stage = row.photo || recipe?.ref ? 'remix' : 'render'
         }
         if (!picker.isConnected) return
         get('[data-stage]').textContent = '本次模型 · ' + stages[stage].title

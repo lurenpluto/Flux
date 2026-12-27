@@ -1,4 +1,4 @@
-import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
+import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, planStages as stages } from './preferences.js'
 import { recipeFormat } from './recipe.js'
 import { imageUsage, tokens } from './usage.js'
 import { noVideoModels, supportsVideo } from './video.js'
@@ -204,7 +204,7 @@ export function aicc(os, app, user, check) {
     }
     await check()
     if (need) routing.requirements.video = need
-    const required = preview || choice.mode === 'group' || !!routing.policy
+    const required = stage === 'search' || preview || choice.mode === 'group' || !!routing.policy
     let route
     try {
       route = await timed(
@@ -243,6 +243,7 @@ export function aicc(os, app, user, check) {
         }
         throw Error('视频路由预检失败，暂时无法确认模型可用性。请检查 AI 中心连接后重试，尚未提交生成任务。')
       }
+      if (stage === 'search') throw Error('联网寻诗需要 AI 中心的联网搜索能力，请检查研究用途或改用诗词库')
       if (required) throw Error('路由预检失败，请检查 AI 中心的模型权限、用途和策略后重试')
       report({ routeUnavailable: true })
     }
@@ -252,6 +253,7 @@ export function aicc(os, app, user, check) {
     }
     const enabled = (feature) =>
       route?.enabled_capabilities?.includes(feature) && !route.disabled_capabilities?.includes(feature)
+    if (stage === 'search' && !enabled('web_search')) throw Error('当前 AI 路由未启用联网搜索，已停止选诗')
     return {
       routing,
       selected: route?.selected_exact_model,
@@ -332,7 +334,7 @@ export function aicc(os, app, user, check) {
     const { routing, selected, provider, stream: canStream, jsonSchema } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
     const stream = !!os.getTaskManagerClient && canStream
-    const structured = jsonSchema && (stage === 'vision' || stage === 'idea')
+    const structured = jsonSchema && (stage === 'vision' || stage === 'idea' || stage === 'pick' && !!format)
     const request = {
       ...routing,
       ...(structured && routing.requirements ? { requirements: { ...routing.requirements, json_schema: true } } : {}),

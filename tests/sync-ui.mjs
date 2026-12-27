@@ -34,7 +34,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     const appReader=clientFor(${JSON.stringify(appSession)})
     export const buckyos = {
       initBuckyOS:()=>{},
-      getZoneHostName:()=> 'flux.test',
+      getZoneHostName:()=> ${JSON.stringify(JSON.parse(scope)[0])},
       getAccountInfo:()=>({user_id:'alice',session_token:key}),
       getZoneServiceURL:service=>service==='aicc'?location.origin+'/kapi/aicc':'/kapi/nfs-server',
       getServiceRpcClient:app=>({call:(method,params)=>globalThis.agentRpc(app,method,params)}),
@@ -65,7 +65,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.1',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.3',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })

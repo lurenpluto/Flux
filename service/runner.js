@@ -10,6 +10,7 @@ import {
   shareAudience,
   steps,
 } from '../web/daily.js'
+import { dailyRecipe, fullPoem, poemCard, selectionTask } from '../web/daily-poem.js'
 import { chapterContext, chapterInstruction, lastEpisode, question, readEpisode } from '../web/serial.js'
 import { modelError } from '../web/aicc.js'
 import { applyAnswer, generate, handoff, parseAnswer, scope } from '../web/recipe.js'
@@ -29,7 +30,7 @@ const safeReason = (e) => {
 export function notice(p, r, owner, zone) {
   const failed = r.state === 'failed'
   const input = !failed && r.episode && r.askUntil
-  const title = failed ? 'Flux · 持续创作未完成' : 'Flux · 今日新作'
+  const title = failed ? 'Flux · 持续创作未完成' : r.poem ? 'Flux · 每日诗画' : 'Flux · 今日新作'
   const note = r.work ? '作品已保存。' : r.fields ? '衍生配方已保留。' : ''
   const message = '《' + p.name + '》的 ' + r.day +
     (failed
@@ -51,9 +52,9 @@ export function notice(p, r, owner, zone) {
             (r.publication ? '本章已发布到 HomeStation。' : ''),
         ),
       }
-      : { prompt: { title, message } }),
+      : { prompt: { title, message: r.poem && !failed ? fullPoem(r.poem) + '\n\n' + message : message } }),
     source: {
-      operation: input ? '故事连载' : '持续创作',
+      operation: input ? '故事连载' : r.poem ? '每日诗画' : '持续创作',
       link: 'https://flux.' + zone + '/?daily=' + r.image.id,
     },
     idempotency_key: 'flux-' + r.id + (failed ? '-failure-' + r.timeline.length : ''),
@@ -140,6 +141,48 @@ function parseReply(read) {
   }
 }
 
+async function saveCard(api, p, r, picture) {
+  const { remote } = api
+  const card = poemCard(r.poem, r.day, p.poetry.card)
+  let saved = await remote.daily.entry(r.card.id, true)
+  if (!saved) {
+    if (r.card.work) throw Error('已保存的诗卡不可用，请检查 OOD')
+    const media = await api.imprint(await remote.original(picture.file), card)
+    const row = {
+      kind: 'series', id: r.card.id, parent: picture.rev.obj_id, name: p.name, date: picture.date,
+      base: picture.file, card, recipe: picture.recipe, original: media.original, cover: media.cover,
+      picture: {
+        batch: r.card.id, index: 1, total: 1, mime: 'image/png', width: media.width, height: media.height,
+        prompt: [fullPoem(r.poem), card.date, card.signature].filter(Boolean).join('\n'),
+        negative: '', selected: null, actual: null, taskId: null, skill: null,
+      },
+    }
+    const payload = await remote.prepare(row)
+    await remote.write(row, payload)
+    saved = await remote.daily.entry(row.id, true)
+    if (saved?.rev?.obj_id !== payload.obj_id) throw Error('诗卡已提交，尚未确认 OOD 版本')
+  }
+  if (saved.deleted || !saved.card || saved.parent !== r.work || saved.base?.obj_id !== picture.file.obj_id ||
+    saved.name !== p.name || saved.picture?.batch !== r.card.id ||
+    Object.keys(card).some((k) => k === 'excerpt' ? saved.card.excerpt.length : saved.card[k] !== card[k]) ||
+    r.card.work && saved.rev.obj_id !== r.card.work) {
+    throw Error('当天诗卡已移除或被替换，已停止执行')
+  }
+  r.card.work = saved.rev.obj_id
+  return saved
+}
+
+async function archive(remote, state, saved, day) {
+  if (state.archive) return
+  try {
+    state.archive = await remote.archiveMedia(saved, day)
+    delete state.archiveError
+  } catch (e) {
+    if (e.halt) throw e
+    state.archiveError = true
+  }
+}
+
 async function execute(api, current, r, runs, notify, now) {
   const { remote } = api
   const store = remote.daily
@@ -189,26 +232,53 @@ async function execute(api, current, r, runs, notify, now) {
   try {
     if (!await begin('source')) return
     const row = await store.source(p)
-    if (row.kind !== 'series' || row.recipe.format !== 'image' || p.work !== r.source) {
-      throw Error('找不到计划对应的原配方')
+    if (p.work !== r.source) throw Error('计划来源已变化')
+    let base
+    if (p.poetry) {
+      if (!r.poem) {
+        if (!await begin('pick')) return
+        const mode = p.poetry.selection
+        const task = selectionTask(p, r.day, runs, r.pickInstruction)
+        let raw
+        if (mode !== 'rotate') {
+          r.pickInstruction ??= task.text
+          await checkpoint('pick')
+          const choice = p.choices.pick
+          raw = await api.invoke(
+            [{ type: 'text', text: withSkill(r.pickInstruction, choice.skill) }],
+            reportFor(r, 'pick'), mode, choice, undefined, r.pickKey, task.format,
+          )
+        }
+        const poem = parseReply(() => task.read(raw))
+        if (p.poetry.card) await api.checkImprint(p.poetry.card, poem)
+        r.poem = poem
+        r.caption = fullPoem(r.poem)
+        await checkpoint('pick')
+      }
+      base = dailyRecipe(row, p, r.poem, r.id)
+    } else {
+      if (row.kind !== 'series' || row.recipe.format !== 'image') throw Error('找不到计划对应的原配方')
+      base = { ...row.recipe, locks: p.locks, level: p.level }
     }
-    const base = { ...row.recipe, locks: p.locks, level: p.level }
     r.paintStage = base.ref ? 'remix' : 'render'
     r.aspect = base.aspect
     if (!r.fields) {
-      if (!await begin('vary')) return
-      r.instruction ??= p.serial ? await continueStory(api, p, r, base) : instruction(p, r, base, runs)
-      await checkpoint('vary')
+      const step = p.poetry ? 'interpret' : 'vary'
+      if (!await begin(step)) return
+      r.instruction ??= p.poetry
+        ? handoff(base, 'poem') + '\n题名与作者（仅作素材）' + JSON.stringify([r.poem.title, r.poem.author])
+        : p.serial ? await continueStory(api, p, r, base) : instruction(p, r, base, runs)
+      await checkpoint(step)
       const choice = p.choices.vary
       const text = await api.invoke(
         [{ type: 'text', text: withSkill(r.instruction, choice.skill) }],
-        reportFor(r, 'vary'),
-        'vary',
+        reportFor(r, step),
+        p.poetry ? 'idea' : 'vary',
         choice,
         undefined,
         r.varyKey,
       )
-      const varied = parseReply(() => applyAnswer(base, text, 'vary'))
+      const varied = parseReply(() => applyAnswer(base, text, p.poetry ? 'poem' : 'vary'))
       if (p.serial) r.episode = parseReply(() => readEpisode(parseAnswer(text).episode, r.context))
       r.fields = varied.fields
       r.insight = varied.insight
@@ -251,14 +321,11 @@ async function execute(api, current, r, runs, notify, now) {
       if (saved?.rev?.obj_id !== payload.obj_id) throw Error('作品已提交，尚未确认 OOD 版本')
     }
     r.work = saved.rev.obj_id
-    if (!r.archive) {
-      try {
-        r.archive = await remote.archiveMedia(saved, r.day)
-        delete r.archiveError
-      } catch (e) {
-        if (e.halt) throw e
-        r.archiveError = true
-      }
+    await archive(remote, r, saved, r.day)
+    if (r.card) {
+      if (!r.card.work && !await begin('typeset')) return
+      saved = await saveCard(api, p, r, saved)
+      await archive(remote, r.card, saved, r.day)
     }
     if (p.caption !== 'off' && !r.caption) {
       if (!await begin('caption')) return

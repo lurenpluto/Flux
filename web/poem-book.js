@@ -1,14 +1,14 @@
 import { copy } from './dialogs.js'
 import { icon } from './icons.js'
 import { imageData } from './platform.js'
-import { dailyPoem, findPoems, poems, readPicks, suggestBrief, suggestFormat } from './poems.js'
+import { candidateLimit, dailyPoem, findPoems, groups, poems, readPicks, shortlist, suggestBrief, suggestFormat } from './poems.js'
 import { describe, withSkill } from './preferences.js'
 import { usageLabel } from './usage.js'
 import { $, callDetails, esc, pressed } from './view.js'
 
 export function openBook({ os, settings, preference, photo, choose }) {
   const box = $('#poem-book')
-  const themes = ['春日', '夏日', '秋日', '冬雪', '山水', '月夜', '烟雨', '花鸟', '怀远', '送别']
+  const themes = ['春日', '夏日', '秋日', '冬雪', '山水', '月夜', '烟雨', '花鸟', '江南', '田园', '怀远', '送别', '边塞']
   const today = dailyPoem()
   box.innerHTML = `
     <div class="line book-head">
@@ -21,10 +21,19 @@ export function openBook({ os, settings, preference, photo, choose }) {
     </div>
     <div class="book-body">
       <section class="book-index">
+        <div class="book-query">
+          <select id="book-group" aria-label="诗词分类">
+            <option value="">全部诗词</option>
+            ${groups.map(([name, count]) => `<option value="${name}">${name} · ${count}</option>`).join('')}
+          </select>
+          <input type="search" id="book-search" aria-label="搜索诗词" placeholder="诗题、作者、诗句或意象" maxlength="100">
+          <small id="book-scope" hidden>在所选分类中推荐</small>
+        </div>
         <div id="book-filter">
-          <input type="search" id="book-search" aria-label="搜索诗词" placeholder="搜诗题、作者、诗句或意象" maxlength="100">
           <div class="tags">${['', ...themes].map((tag) =>
-            `<button data-theme="${tag}">${tag || '全部'}</button>`).join('')}</div>
+            `<button data-theme="${tag}">${tag || '全部'}</button>`).join('')}
+            <small id="book-count" role="status"></small>
+          </div>
         </div>
         <div id="book-guide" hidden>
           <label class="stack">想画什么样的意境？
@@ -32,7 +41,7 @@ export function openBook({ os, settings, preference, photo, choose }) {
           </label>
           ${photo ? `<label class="switch"><input id="book-look" type="checkbox"><img src="${esc(photo)}" alt="配诗参考">附图选诗 · 发送缩略图</label>` : ''}
           <button class="text-link" id="book-model"></button>
-          <p class="sub">推荐会消耗系统 AI 用量，只从这 ${poems.length} 首中选诗。</p>
+          <p class="sub">先在本地按偏好筛选，再交给系统 AI 推荐。最多发送 ${candidateLimit} 首的开篇和意象，会消耗 AI 用量。</p>
           <button class="btn primary" id="book-run">${icon('spark')}请 AI 选诗</button>
           <p id="book-progress" role="status"></p>
           <div id="book-trace"></div>
@@ -59,10 +68,13 @@ export function openBook({ os, settings, preference, photo, choose }) {
   const run = $('#book-run'), wish = $('#book-wish'), look = $('#book-look'), route = $('#book-model')
   const progress = $('#book-progress'), traceBox = $('#book-trace'), error = box.querySelector('.book-error')
   const result = $('#book-result'), apply = $('#book-apply'), copyPoem = $('#book-copy'), use = $('#book-use')
-  let selected, tag = '', picks = [], controller
+  const group = $('#book-group')
+  let selected, tag = '', picks = [], controller, copied
   function select(p) {
     selected = p
-    for (const b of list.children) pressed(b, b.dataset.poem === p.id)
+    const active = list.querySelector('[aria-pressed=true]')
+    if (active) pressed(active, false)
+    pressed(list.querySelector('[data-poem="' + p.id + '"]'), true)
     copyPoem.innerHTML = icon('copy') + '复制'
     page.innerHTML = `
       <span>${p.reason ? '为你推荐' : p === today ? '今日一诗' : p.tags.join(' · ')}</span>
@@ -72,8 +84,12 @@ export function openBook({ os, settings, preference, photo, choose }) {
     page.scrollTop = 0
   }
   function show(items) {
+    list.onclick = (e) => {
+      const button = e.target.closest('[data-poem]')
+      if (button) select(items.find((p) => p.id === button.dataset.poem))
+    }
     use.disabled = copyPoem.disabled = !items.length
-    list.innerHTML = items.map((p) => `<button data-poem="${p.id}">
+    list.innerHTML = items.map((p) => `<button data-poem="${p.id}" aria-pressed="false">
       <b>${p.title}</b><small>${p.author}</small>
       <span>${p.text.split('\n')[0]}</span></button>`).join('')
     list.scrollTop = 0
@@ -81,21 +97,29 @@ export function openBook({ os, settings, preference, photo, choose }) {
       page.innerHTML = '<p>' + (guide.hidden ? '没有找到，试试其他诗句或意象' : '写下偏好，让 AI 为你挑选诗词') + '</p>'
       return
     }
-    Array.from(list.children).forEach((b, i) => b.onclick = () => select(items[i]))
     select(items[0])
   }
   function filterList() {
     for (const b of filter.querySelectorAll('button')) pressed(b, b.dataset.theme === tag)
-    const rows = findPoems(search.value, tag)
+    const rows = findPoems(search.value, tag, group.value)
+    $('#book-count').textContent = rows.length + ' 首'
     show(rows.includes(today) ? [today, ...rows.filter((p) => p !== today)] : rows)
   }
   function mode(suggest) {
-    filter.hidden = suggest
+    search.hidden = filter.hidden = suggest
+    $('#book-scope').hidden = !suggest
     guide.hidden = !suggest
     pressed(ai, suggest)
     pressed(browse, !suggest)
     if (suggest) show(picks)
     else filterList()
+  }
+  group.onchange = () => {
+    picks = []
+    copied = null
+    error.textContent = result.value = progress.textContent = ''
+    traceBox.replaceChildren()
+    mode(!guide.hidden)
   }
   search.oninput = filterList
   for (const b of filter.querySelectorAll('button')) b.onclick = () => {
@@ -115,7 +139,8 @@ export function openBook({ os, settings, preference, photo, choose }) {
     choose(selected)
   }
   const stage = () => look?.checked ? 'vision' : 'idea'
-  const brief = () => suggestBrief(wish.value, look?.checked)
+  const candidates = () => shortlist(wish.value, findPoems('', '', group.value))
+  const brief = (rows) => suggestBrief(wish.value, look?.checked, rows)
   function model() {
     route.textContent = (look?.checked ? '识图' : '拆解想法') + ' · ' + describe(preference(stage())) + ' ›'
   }
@@ -125,23 +150,25 @@ export function openBook({ os, settings, preference, photo, choose }) {
   $('#book-copy-task').onclick = async (e) => {
     const b = e.currentTarget
     try {
-      await copy(brief(), box)
+      const rows = candidates()
+      await copy(brief(rows), box)
+      copied = rows
       b.textContent = '已复制选诗任务'
     } catch (e) { error.textContent = e.message }
   }
-  function accept(text) {
+  function accept(text, rows) {
     picks = []
     show(picks)
-    picks = readPicks(text)
+    picks = readPicks(text, rows)
     error.textContent = ''
     show(picks)
     list.scrollIntoView({ block: 'nearest' })
   }
   apply.onclick = () => {
-    try { accept(result.value) } catch (e) { error.textContent = e.message }
+    try { accept(result.value, copied || findPoems('', '', group.value)) } catch (e) { error.textContent = e.message }
   }
   function busy(on) {
-    for (const el of [wish, look, route, apply, browse, result]) if (el) el.disabled = on
+    for (const el of [wish, look, route, apply, browse, result, group, $('#book-copy-task')]) if (el) el.disabled = on
     run.textContent = on ? '停止等待' : '请 AI 选诗'
   }
   if (!os.invoke) {
@@ -177,16 +204,18 @@ export function openBook({ os, settings, preference, photo, choose }) {
     try {
       report({ phase: '整理诗词目录' })
       const choice = preference(stage())
-      const content = [{ type: 'text', text: withSkill(brief(), choice.skill) }]
+      const rows = candidates()
+      copied = rows
+      const content = [{ type: 'text', text: withSkill(brief(rows), choice.skill) }]
       if (look?.checked) {
         const { data, width, height } = await imageData(photo, 768)
         report({ image: width + ' × ' + height })
         content.push({ type: 'image', source: { kind: 'base64', mime: 'image/jpeg', data_base64: data } })
       }
-      const raw = await os.invoke(content, report, stage(), choice, signal, undefined, suggestFormat())
+      const raw = await os.invoke(content, report, stage(), choice, signal, undefined, suggestFormat(rows))
       if (signal.aborted || !box.open) return
       result.value = raw
-      accept(raw)
+      accept(raw, rows)
       report({ phase: '已推荐 ' + picks.length + ' 首' })
     } catch (e) {
       if (signal.aborted) return

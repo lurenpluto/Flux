@@ -47,6 +47,8 @@ export function services(os, bucket, user, ndn, ndm, imaging) {
     user,
     readVote: readBallot,
     invoke: ai.invoke,
+    checkImprint: imaging?.checkImprint,
+    imprint: imaging?.imprint,
     resume: ai.resume,
     usage: ai.usage,
     catalog: ai.catalog,

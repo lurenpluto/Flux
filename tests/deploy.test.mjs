@@ -80,7 +80,7 @@ test('升级允许可选的通知写入，拒绝附加权限，页面能打开�
     f.plan.install_params.permissions = [{ ...perm, ...patch }]
     await assert.rejects(install(f.call, pkg, 'plan'))
   }
-  const info = { scheduler: 'ready', version: '0.6.1' }
+  const info = { scheduler: 'ready', version: '0.6.3' }
   checkRuntime(info, info.version)
   assert.throws(() => checkRuntime(info, '0.3.2'), /版本/)
   assert.throws(() => checkRuntime({ ...info, scheduler: 'unavailable' }, info.version), /数据桶/)

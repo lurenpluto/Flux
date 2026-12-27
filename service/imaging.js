@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { checkImprint, renderPoem } from './poem-render.js'
 
 async function fit(blob, edge) {
   let image = await createImageBitmap(blob)
@@ -28,6 +29,10 @@ export const imaging = {
   async preview(original) {
     const { width, height, data } = await fit(original, 512)
     return { original, width, height, cover: 'data:image/jpeg;base64,' + data }
+  },
+  checkImprint,
+  async imprint(source, card) {
+    return imaging.preview(await renderPoem(source, card))
   },
   async reference(path, edge) {
     if (/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(path)) {

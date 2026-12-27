@@ -24,7 +24,12 @@ export const stages = {
   caption: { title: '分享文案', icon: 'share', logical: 'llm.write', hint: '按选图顺序，依据生图提示词为 HomeStation 写文案。' },
   captionVision: { title: '分享文案 · 看图', icon: 'image', logical: 'llm.vision', hint: '看所选作品的缩略图写文案，可以同时参考生图提示词。' },
 }
-export const apiType = (stage) => /^(image|video)\./.test(stages[stage].logical) ? stages[stage].logical : 'llm'
+export const planStages = {
+  ...stages,
+  pick: { title: '诗库选诗', icon: 'book', logical: 'llm.write', hint: '根据时节与偏好，从内置诗词库选诗。' },
+  search: { title: '联网寻诗', icon: 'book', logical: 'llm.research', hint: '需要支持联网搜索的模型。返回古诗原文与出处网址。' },
+}
+export const apiType = (stage) => /^(image|video)\./.test(planStages[stage].logical) ? planStages[stage].logical : 'llm'
 export const stageFor = (task, picture) => task === 'poem' ? 'idea' : task === 'analyze' ? (picture ? 'vision' : 'idea') : task
 export const initial = () => ({ mode: 'system', policy: {} })
 export const isPreference = (id) =>
@@ -84,7 +89,8 @@ export function modelsFor(data, stage) {
       !exact(id) || !Array.isArray(row.api_types) ||
       !row.api_types.includes(apiType(stage)) ||
       row.accessible === false || row.usable === false || row.credit_price?.state === 'unpriced' ||
-      (stages[stage].logical === 'llm.vision' && row.capabilities?.vision !== true)
+      (planStages[stage].logical === 'llm.vision' && row.capabilities?.vision !== true) ||
+      (stage === 'search' && row.capabilities?.web_search !== true)
     ) continue
     const [model, provider] = id.split('@')
     const match = /^(.+):reasoning-([a-z]+)$/.exec(model)
@@ -115,7 +121,7 @@ export function groupsFor(data, stage) {
   if (!Array.isArray(data?.groups)) throw Error('无法读取 BuckyOS 策略组')
   return data.groups.flatMap((g) => {
     const group = { id: g?.group_id, version: g?.version, name: g?.name }
-    const cell = g?.usecases?.[stages[stage].logical]?.model
+    const cell = g?.usecases?.[planStages[stage].logical]?.model
     const configured = typeof cell === 'string' ? cell : cell?.value
     return groupInfo(group) && (cell === undefined || exact(configured)) ? [{ group, configured }] : []
   })
@@ -124,13 +130,14 @@ export const sameGroup = (a, b) => !!a && !!b && a.id === b.id && a.version === 
 
 export function routeOptions(stage, choice) {
   const { mode, group, policy, model } = validateChoice(choice)
+  const search = stage === 'search'
   if (mode === 'model') {
-    return apiType(stage) !== 'llm' ? { exact_model: model } : { exact_model: model, web_search: false }
+    return apiType(stage) !== 'llm' ? { exact_model: model } : { exact_model: model, web_search: search }
   }
   return {
-    logical_model: stages[stage].logical,
-    requirements: stages[stage].logical === 'llm.vision' ? { vision: true } : {},
-    ...(apiType(stage) !== 'llm' ? {} : { disable: { web_search: true } }),
+    logical_model: planStages[stage].logical,
+    requirements: search ? { web_search: true } : planStages[stage].logical === 'llm.vision' ? { vision: true } : {},
+    ...(apiType(stage) !== 'llm' || search ? {} : { disable: { web_search: true } }),
     ...(mode === 'group' ? { route_group: group.id } : {}),
     ...(Object.keys(policy).length ? { policy } : {}),
   }

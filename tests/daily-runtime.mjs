@@ -2,7 +2,11 @@ import { Buffer } from 'node:buffer'
 import { bucket, buckyos } from '../.local/script/sdk/node.mjs'
 import { start } from '../.local/script/web/recipe.js'
 
+import { poems } from '../.local/script/web/poems.js'
+import { fullPoem } from '../.local/script/web/daily-poem.js'
+
 const { fetch } = globalThis
+let cardSize
 const endpoint = Deno.env.get('FLUX_TEST_ORIGIN')
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw Error('isolated fixture required')
 const serve = Deno.serve
@@ -10,12 +14,14 @@ Deno.serve = (options, handler) => serve({ ...options, hostname: '127.0.0.1' }, 
 const token = Deno.env.get('FLUX_TEST_SESSION')
 const calls = []
 const mode = Deno.env.get('FLUX_TEST_BEHAVIOR')
+const poem = poems.find((p) => mode === 'poetry' ? p.title === '望海潮·东南形胜' : p.id === 'fengqiao')
 globalThis.fetch = async (url, init) => {
   const { pathname, search } = new URL(url)
   if (/^\/(bucket|ndm|kapi\/nfs-server)\//.test(pathname + '/')) {
     const headers = new Headers(init.headers)
     let body = init.body
     const original = init.method === 'PUT' && decodeURIComponent(pathname).includes('/series/media/v1/renders/')
+    if (original && mode === 'poetry' && headers.get('content-type')?.includes('image/png')) cardSize = body.size ?? body.byteLength
     if (!original && headers.has('authorization')) headers.set('authorization', 'Bearer ' + token)
     if (pathname.startsWith('/kapi/')) {
       const request = JSON.parse(body)
@@ -41,12 +47,16 @@ globalThis.fetch = async (url, init) => {
   }
   if (method === 'models.list') {
     result = { models: [{ exact_model: 'second@cloud', api_types: ['image.img2img'] }] }
-  } else if (method === 'route.resolve') result = { selected_exact_model: 'demo@local' }
+  } else if (method === 'route.resolve') result = { selected_exact_model: 'demo@local',
+    enabled_capabilities: mode === 'search' && params.requirements?.web_search ? ['web_search'] : [] }
   else if (method === 'helper.llm_chat') {
     const caption = params.messages[0].content.some((c) =>
       c.type === 'text' && c.text.includes('HomeStation 图片动态写 3 条')
     )
-    calls.push(caption ? 'caption' : 'vary')
+    const pick = mode === 'poetry' && params.messages[0].content[0].text.includes('诗画选编')
+    const search = mode === 'search' && params.logical_model === 'llm.research' && params.requirements?.web_search
+    if (pick && !params.messages[0].content[0].text.includes('宋词，江南水乡，柳永的望海潮')) throw Error('missing wish')
+    calls.push(search ? 'search' : pick ? 'pick' : caption ? 'caption' : 'vary')
     const serial = mode === 'serial'
     if (
       serial &&
@@ -54,7 +64,9 @@ globalThis.fetch = async (url, init) => {
         part.text?.includes('深入蓝色月亮') && part.text.includes('云鲸丢了星图')
       )
     ) throw Error('missed choice')
-    const output = caption ? { captions: ['晚风从灯芯上走过。', '沿着小路散步。', '安静的夜晚。'] } : {
+    const output = search ? { ...poem, reason: '月夜', url: 'https://example.org/fengqiao' }
+      : pick ? { picks: [{ id: poem.id, reason: '杭州水乡，桂子荷花' }] }
+      : caption ? { captions: ['晚风从灯芯上走过。', '沿着小路散步。', '安静的夜晚。'] } : {
       fields: start().fields,
       insight: '星夜',
       ...(serial
@@ -72,10 +84,10 @@ globalThis.fetch = async (url, init) => {
     }
     result = {
       ...base,
-      task_id: caption ? 't-daily-caption' : 't-daily-text',
+      task_id: pick || search ? 't-daily-pick' : caption ? 't-daily-caption' : 't-daily-text',
       message: { content: [{ type: 'text', text: JSON.stringify(output) }] },
     }
-  } else if (method === 'image.img2img' && params.images?.[0]?.data_base64) {
+  } else if (method === 'image.img2img' && params.images?.[0]?.data_base64 || method === 'helper.text_to_image' && ['poetry', 'search'].includes(mode)) {
     if (mode === 'recover' && params.exact_model !== 'second@cloud') throw Error('wrong model')
     calls.push(mode === 'recover' ? 'second' : 'paint')
     const data = await Deno.readFile(new URL('../.local/script/web/scenes/canal.webp', import.meta.url))
@@ -124,7 +136,7 @@ globalThis.fetch = async (url, init) => {
       source: { link: 'https://flux.test.example/?daily=' + params.notify_id.slice(5) },
       result: { action: 'answer', values: { option: 'b' }, submitted_at: Date.now() - 3600000 },
     }
-  } else if (mode === 'publish' && pathname === '/kapi/homestation') {
+  } else if (['poetry', 'publish'].includes(mode) && pathname === '/kapi/homestation') {
     if (method === 'portal.home') result = { viewer: { user: 'alice', terms: { version: 1 } } }
     else if (method === 'object.register') {
       const proof = await fetch(endpoint + '/ndm/v1/store/get_object', {
@@ -138,16 +150,17 @@ globalThis.fetch = async (url, init) => {
       if (!proof.ok) throw Error('script object read ' + proof.status)
       await proof.body?.cancel()
       const size = (await Deno.stat(new URL('../.local/script/web/scenes/canal.webp', import.meta.url))).size
-      result = { objId: params.objId, object: { mime: 'image/webp', size } }
+      result = { objId: params.objId, object: mode === 'poetry' ? { mime: 'image/png', size: cardSize } : { mime: 'image/webp', size } }
       calls.push('register')
     } else if (method === 'publish.create') {
       const { key, input } = params
       if (
         input.audience.kind !== 'followers' || input.zoneFeed !== false ||
         !input.attachments[0].object.startsWith('cyfile:') ||
-        input.text !== '晚风从灯芯上走过。'
+        input.text !== (mode === 'poetry' ? fullPoem(poem) : '晚风从灯芯上走过。')
       ) throw Error('bad post')
       result = { key, stage: 'published', entry: 'sample-entry' }
+      if (mode === 'poetry') console.log('published card', input.attachments[0].id, input.attachments[0].object)
       calls.push('publish')
     } else throw Error('unexpected station request')
   } else if (
@@ -170,6 +183,7 @@ globalThis.fetch = async (url, init) => {
       calls.push('failure')
     } else {
       if (params.idempotency_key.includes('-failure-')) throw Error('wrong success notice')
+      if (['poetry', 'search'].includes(mode) && !params.prompt.message.includes(fullPoem(poem))) throw Error('missing poem')
       calls.push('notify')
     }
     result = { notify_id: 'fixture', kind: params.kind }

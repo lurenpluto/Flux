@@ -140,7 +140,7 @@ export function publisher(os, remote, check) {
       }
       if (previous && previous.stage !== 'failed') return receipt(previous)
     }
-    const image = { ...attachment(row, 0), id: r.image.id }
+    const image = { ...attachment(row, 0), id: row.id }
     await remote.verifyPicture(row)
     await register(client, row.file, 1)
     const input = { text, attachments: [image], audience: { kind: audience }, zoneFeed: false }

@@ -64,7 +64,7 @@ function localSettings(os, ai, stage, after) {
   openSettings(os, stage, (k) => ai[k], (k, value) => { ai[k] = value }, after, sceneStages, '场景')
 }
 
-export function poetryUI({ os, library, preference, settings, current, apply, change, saved, sync, card }) {
+export function poetryUI({ os, library, preference, settings, current, apply, change, saved, sync, card, dailyPoem }) {
   const sessions = new WeakMap()
   const key = 'flux:poetry:' + (os.scope || 'local')
   const session = (d) => subject(d) && d.format === 'image' ? sessions.get(d) : null
@@ -154,7 +154,7 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
     })
   }
 
-  function editor(row) {
+  function editor(row, after) {
     if (!library) return toast('本机存档不可用，请刷新后重试')
     const d = current(), active = session(d)
     const t = row ? row.template : active ? sceneFrom(d, active.count, active.template) : defaultPoetry(d)
@@ -162,9 +162,9 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
     const ai = structuredClone(t.ai ?? Object.fromEntries(sceneStages.map((k) => [k, preference(k)])))
     const fixed = (k) => t.rules[k].mode === 'fixed'
     const values = (k) => t.rules[k].text ?? (row ? '' : d.fields[k].zh)
-    modal(row ? '编辑诗画场景' : '存为我的场景', `
+    modal(after ? '每日诗画 · 先定一个场景' : row ? '编辑诗画场景' : '存为我的场景', `
       <label class="stack">场景名<input id="scene-name" maxlength="48" placeholder="例如 · 水墨唐诗" value="${esc(row?.name ?? '')}"></label>
-      <p class="sub">诗文每次输入，系列名随诗题更换。固定项会保存描述，自由项每次重新构思。</p>
+      <p class="sub">${after ? '每天自动换诗，整首一幅。固定项每天沿用，「每次输入」在下一步统一填写。' : '诗文每次输入，系列名随诗题更换。固定项会保存描述，自由项每次重新构思。'}</p>
       <div class="scene-policy">${sceneFields.map((k) => `
         <div><label class="stack">${dimensions[k]}<select id="rule-${k}">${Object.entries(modes).map(([mode, label]) =>
           `<option value="${mode}" ${mode === t.rules[k].mode ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
@@ -176,7 +176,11 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
       <label class="switch"><input type="checkbox" id="scene-ai" ${t.ai ? 'checked' : ''}>保存独立的模型、策略与 Skill</label>
       <div id="scene-choices" ${t.ai ? '' : 'hidden'}></div>
       <p class="sub">${os.user ? '场景将同步到个人 OOD，保留旧版本。' : '本地模式，仅保存在当前浏览器。'}不会包含本次原诗、系列名或生成作品。</p>
-      ${footer(row ? '保存修改' : '保存场景')}`)
+      ${footer(after ? '同步场景并继续' : row ? '保存修改' : '保存场景')}`)
+    if (after) {
+      $('#scene-count').value = '1'
+      $('#scene-count').disabled = true
+    }
     for (const k of sceneFields) {
       const select = $('#rule-' + k)
       select.onchange = () => $('#fixed-' + k).hidden = select.value !== 'fixed'
@@ -209,6 +213,7 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
       if (row) gallery()
       else {
         close()
+        if (after) return after(value.id)
         toast('场景「' + value.name + '」已保存，下次从「我的场景」打开即可使用')
       }
     })
@@ -232,6 +237,7 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
             <button class="text-link" data-object>复制已同步的对象 ID</button></details>` : ''}
           <div class="group">
             <button class="icon" aria-label="移除场景" data-delete ${conflict ? 'disabled' : ''}>${icon('bin')}</button>
+            ${row.rev && !row.pending && !conflict ? '<button class="btn small" data-daily-poem>每日诗画</button>' : ''}
             <button class="btn small" data-edit ${conflict ? 'disabled' : ''}>编辑</button>
             <button class="btn small primary" data-use>${conflict ? '解决冲突' : '使用场景'}</button>
           </div>
@@ -243,6 +249,11 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
       const row = rows[i]
       const find = (s) => card.querySelector(s)
       find('[data-use]').onclick = () => library.conflicts.has(row.id) ? sync() : start(row)
+      const daily = find('[data-daily-poem]')
+      if (daily) daily.onclick = () => {
+        close()
+        dailyPoem(row.id)
+      }
       find('[data-edit]').onclick = () => editor(row)
       if (row.rev) find('[data-object]').onclick = async () => {
         try {
@@ -365,7 +376,7 @@ export function poetryUI({ os, library, preference, settings, current, apply, ch
   $('#poetry-mode').onclick = () => { if (!session(current())) start() }
   $('#my-scenes').onclick = gallery
   $('#save-scene').onclick = () => editor()
-  return { session, remember, routes, start, restoreSession, render, roll,
+  return { session, remember, routes, start, newScene: (after) => editor(null, after), restoreSession, render, roll,
     focus: (d) => poemLines(subject(d))[session(d)?.focus],
   }
 }

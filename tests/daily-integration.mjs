@@ -6,6 +6,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { start } from '../web/recipe.js'
+import { fullPoem } from '../web/daily-poem.js'
+import { poems } from '../web/poems.js'
 import { createPlan, localTime, newRun } from '../web/daily.js'
 import { initial } from '../web/preferences.js'
 
@@ -56,11 +58,11 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
   }
   const addr = 'http://127.0.0.1:' + port
   try {
-    for (let i = 0; i < 130 && child.exitCode == null; i++) {
+    for (let i = 0; i < 300 && child.exitCode == null; i++) {
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.6.1')
+        assert.equal(info.version, '0.6.3')
         for (
           const path of [
             '/',
@@ -74,7 +76,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
         ) {
           assert.equal((await fetch(addr + path)).status, 200, path)
         }
-        for (const path of ['/main.ts', '/service/runner.js', '/sdk/node.mjs', '/runtime.json/../deno.json']) {
+        for (const path of ['/main.ts', '/service/runner.js', '/service/fonts/flux-song.otf', '/vendor/index_bg.wasm', '/sdk/node.mjs', '/runtime.json/../deno.json']) {
           assert.equal((await fetch(addr + path)).status, 404)
         }
         return await run(messages)
@@ -126,7 +128,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.6.1 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.6.3 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const originalPlan = createPlan(
@@ -450,7 +452,12 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await b.click(item + ' [data-do=outputs]')
     await b.p.locator(modal + ' .dl-watch').getByText(/自动更新中/).waitFor()
     await b.p.locator('[data-part]').selectOption({ label: '配方 JSON' })
-    await b.p.locator('.dl-text').evaluate((el) => el.setSelectionRange(12, 25))
+    const part = b.p.locator('.dl-text')
+    await part.evaluate((el) => {
+      el.dataset.reading = 'true'
+      el.setSelectionRange(12, 25)
+    })
+    const before = await part.inputValue()
     b.state.offline = true
     await b.click('[data-check]')
     await b.p.locator(modal + ' .dl-watch.stale').waitFor()
@@ -473,7 +480,9 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     await b.wake()
     await b.p.locator(modal + ' .dl-watch').getByText(/已保存到我的系列/).waitFor({ timeout: 11000 })
     assert.equal(await b.p.locator('[data-part]').inputValue(), '配方 JSON')
-    assert.deepEqual(await b.p.locator('.dl-text').evaluate((el) => [el.selectionStart, el.selectionEnd]), [
+    assert.equal(await part.getAttribute('data-reading'), 'true')
+    assert.equal(await part.inputValue(), before)
+    assert.deepEqual(await part.evaluate((el) => [el.selectionStart, el.selectionEnd]), [
       12,
       25,
     ])
@@ -582,7 +591,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
           kind: 'input',
           to_user: 'alice',
           status: 'answered',
-          source: { link: 'https://flux.flux.test/?daily=' + image },
+          source: { link: 'https://flux.test.example/?daily=' + image },
           result: { action: 'answer', values: { option: 'a' }, submitted_at: Date.now() },
         }
       }
@@ -600,7 +609,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
           kind: 'input',
           to_user: 'alice',
           status: 'open',
-          source: { app_id: 'flux.lurenpluto.bns.did', link: 'https://flux.flux.test/?daily=' + image },
+          source: { app_id: 'flux.lurenpluto.bns.did', link: 'https://flux.test.example/?daily=' + image },
         }
       }
     }, story.image.id)
@@ -657,4 +666,135 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     assert(await b.fit())
     console.log('PASS desktop and mobile serial · read, choose, close poll, sync, previous/next, edit cast')
   })
+  let scene, poetry
+  await syncUI(endpoint, token, api.scope, null, appSession, async (device, origin) => {
+    const a = await device(1180)
+    await a.p.goto(origin + '/')
+    await a.status('已同步')
+    await a.p.evaluate(() => {
+      globalThis.agentRpc = async () => ({ viewer: { user: 'alice', terms: { version: 1 } } })
+    })
+    await a.click('nav [data-tab=daily]')
+    await a.click('[data-do=poetry]')
+    await a.p.locator('#scene-name').fill('江南信笺')
+    await a.p.locator('#rule-mood').selectOption('input')
+    await a.click('#scene-confirm')
+    const form = a.p.locator('#daily-form')
+    await form.waitFor()
+    const id = await form.locator('[name=source]').inputValue()
+    scene = await api.remote.read(id, (await api.remote.heads()).get(id))
+    assert.equal(scene.name, '江南信笺')
+    await a.p.keyboard.press('Escape')
+    await a.click('nav [data-tab=studio]')
+    await a.click('#my-scenes')
+    await a.click('[data-daily-poem]')
+    assert.equal(await form.locator('[name=source]').inputValue(), scene.id)
+    assert.equal(await form.locator('[name=audience]').inputValue(), 'manual')
+    assert.equal(await form.locator('[data-policy]').count(), 2)
+    await form.locator('[data-input=mood]').fill('山水静谧')
+    await form.locator('[name=selection]').selectOption('search')
+    assert.equal(await form.locator('[data-policy=search]').count(), 1)
+    await a.click('.dl-policy summary')
+    await a.click('[data-policy=search]')
+    assert.deepEqual(await a.p.locator('#settings [data-phase]').evaluateAll((nodes) => nodes.map((n) => n.dataset.phase)),
+      ['search', 'idea', 'render'])
+    await a.p.keyboard.press('Escape')
+    await form.locator('[name=selection]').selectOption('pick')
+    await form.locator('[name=theme]').fill('宋词，江南水乡，柳永的望海潮')
+    await form.locator('[name=imprint]').check()
+    await form.locator('[name=signature]').fill('🌙')
+    await a.click('#daily-form [type=submit]')
+    await form.locator('.dl-error').filter({ hasText: /随包宋体缺少/ }).waitFor()
+    await form.locator('[name=signature]').fill('听雨斋题')
+    await form.locator('[name=audience]').selectOption('followers')
+    await form.locator('canvas').scrollIntoViewIfNeeded()
+    await a.p.waitForFunction(() => document.querySelector('.dl-proof canvas').height === 540)
+    await a.p.locator('.dl-imprint').screenshot({ path: 'test-results/daily-proof.png' })
+    assert(await a.fit())
+    await a.click('#daily-form [type=submit]')
+    await a.p.locator('#decision').waitFor()
+    assert.match(await a.p.locator('#decision').innerText(), /诗卡.*全诗/)
+    await a.click('#decision [value=accept]')
+    await a.p.locator('#daily-edit').waitFor({ state: 'hidden' })
+    poetry = (await store.plans()).find((x) => x.poetry)
+    assert.equal(poetry.poetry.inputs.mood, '山水静谧')
+    assert.equal(poetry.poetry.card.signature, '听雨斋题')
+    await a.click('.dl-plan[data-plan="' + poetry.id + '"] [data-do=now]')
+    await a.click('#decision [value=accept]')
+    await a.p.locator('.dl-plan[data-plan="' + poetry.id + '"] .dl-result').waitFor()
+    assert.equal((await store.runs(poetry))[0].state, 'queued')
+    console.log('PASS browser daily poetry · synced scene, preferences, seal preview, consent and queue')
+  })
+  const changedScene = structuredClone(scene)
+  changedScene.template.rules.style.text = '另一种画风'
+  await api.remote.write(changedScene, await api.remote.prepare(changedScene), scene.rev)
+  const poem = poems.find((item) => item.title === '望海潮·东南形胜')
+  let painted
+  await withWorker(endpoint, token, appSession, assertion, async (log) => {
+    const [run] = await store.runs(poetry)
+    assert.equal(run.state, 'done', run.step + ' · ' + run.error)
+    assert.equal(run.delivery, 'sent')
+    assert.match(log, /pick,vary,paint,register,publish,notify/)
+    assert.equal(run.caption, fullPoem(poem))
+    assert.match(run.caption, /归去凤池夸。$/)
+    assert(run.pickInstruction.includes(poem.id + ' 宋词'))
+    assert(!run.pickInstruction.includes('归去凤池夸'))
+    assert.equal(run.fields.mood.zh, '山水静谧')
+    assert.equal(run.fields.story.zh, poem.text)
+    assert.equal(run.fields.style.zh, scene.template.rules.style.text)
+    assert.equal(run.publication.entry, 'sample-entry')
+    assert.match(run.card.archive, /^Pictures\/.+\.png$/)
+    const image = await store.entry(run.image.id)
+    const card = await store.entry(run.card.id, true)
+    assert.equal(image.parent, scene.rev.obj_id)
+    assert.equal(card.parent, image.rev.obj_id)
+    assert.equal(card.rev.obj_id, run.card.work)
+    assert.equal(card.picture.height, 2160)
+    assert.equal(card.card.signature, '听雨斋题')
+    assert.equal(card.card.text, poem.text)
+    assert.equal(card.base.obj_id, image.file.obj_id)
+    assert.equal((await api.remote.original(card.file)).type, 'image/png')
+    assert(log.includes('published card ' + card.id + ' ' + card.file.obj_id))
+    painted = run
+    console.log('PASS packaged Deno daily poem · real WASM, pinned scene, two OOD originals, publish card and full poem')
+  }, 'poetry')
+  await syncUI(endpoint, token, api.scope, null, appSession, async (device, origin) => {
+    const b = await device(375)
+    await b.p.goto(origin + '/?daily=' + painted.image.id)
+    await b.status('已同步')
+    await b.click('[data-do=refresh]')
+    const panel = '#run-' + painted.image.id
+    await b.p.locator(panel + ' [data-open="' + painted.card.id + '"]').waitFor()
+    assert(await b.fit())
+    await b.click(panel + ' [data-do=share]')
+    assert.equal(await b.p.locator('#share-caption').inputValue(), fullPoem(poem))
+    await b.p.keyboard.press('Escape')
+    await b.click('.dl-plan[data-plan="' + poetry.id + '"] [data-do=edit]')
+    const form = b.p.locator('#daily-form')
+    assert.equal(await form.locator('[name=signature]').inputValue(), '听雨斋题')
+    await form.locator('[name=layout]').selectOption('album')
+    await b.p.locator('.dl-imprint').screenshot({ path: 'test-results/daily-proof-mobile.png' })
+    assert(await b.fit())
+    await form.locator('[name=selection]').selectOption('rotate')
+    await form.locator('[name=audience]').selectOption('manual')
+    await b.click('#daily-form [type=submit]')
+    await b.p.locator('#daily-edit').waitFor({ state: 'hidden' })
+    assert.equal((await store.plan(poetry)).poetry.card.layout, 'album')
+    assert.equal((await store.runs(poetry))[0].config.poetry.card.layout, 'moon')
+    await b.click('[data-do=poetry]')
+    assert.equal(await form.locator('[name=source]').inputValue(), scene.id)
+    console.log('PASS mobile daily poetry · view, share card, edit with pinned scene and old run snapshot')
+  })
+  const search = await store.save(createPlan(scene, {
+    ...originalPlan, name: '诗画寻踪', poetry: { selection: 'search', inputs: { mood: '安静' }, card: null },
+  }, initial, Date.now() - 86400000))
+  await withWorker(endpoint, token, appSession, assertion, async (log) => {
+    const [run] = await store.runs(search)
+    assert.equal(run.state, 'done', run.step + ' · ' + run.error)
+    assert.match(log, /search,vary,paint,notify/)
+    assert.equal(run.poem.url, 'https://example.org/fengqiao')
+    assert.equal(run.caption, fullPoem(poems.find((item) => item.id === 'fengqiao')))
+    assert(!run.card && !run.publication)
+    console.log('PASS daily search · requires research route, stores source, sends original and poem without imprint')
+  }, 'search')
 }

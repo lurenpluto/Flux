@@ -5,13 +5,25 @@ import { composerLink } from '../web/station.js'
 import { validate } from '../web/objects.js'
 import { fromIdea, illustrate } from '../web/recipe.js'
 import { cardSize, inscription, layouts, newCard, preset, ratios, typeset, validateCard } from '../web/card.js'
-import { dailyPoem, findPoems, matchPoem, poems, readPicks, suggestBrief, suggestFormat } from '../web/poems.js'
+import { dailyPoem, findPoems, matchPoem, poems, readPicks, shortlist, suggestBrief, suggestFormat } from '../web/poems.js'
 
 test('诗词库标识、今日一诗、按作者和原文查找与异文保护', () => {
-  assert.equal(poems.length, 40)
+  assert.equal(poems.length, 365)
+  assert.equal(findPoems('', '', '宋词').length, 120)
+  assert.equal(findPoems('唐诗').length, 150)
+  assert.equal(findPoems('', '', '宋诗').length, 50)
+  assert.equal(findPoems('李清照 云中谁寄锦书来', '', '宋词')[0].title, '一剪梅·红藕香残玉簟秋')
+  assert.equal(findPoems('宋词，苏轼 明月几时有')[0].author, '宋 · 苏轼')
+  assert.equal(findPoems('李清照', '', '唐诗').length, 0)
+  assert(findPoems('水乡', '江南', '宋词').some((p) => p.title === '一剪梅·舟过吴江'))
+  assert.match(findPoems('白居易 原上草')[0].text, /又送王孙去/)
+  assert.equal(findPoems('约客')[0].author, '宋 · 赵师秀')
   assert.equal(new Set(poems.map((p) => p.id)).size, poems.length)
   for (const p of poems) {
     assert.equal(matchPoem(p.text), p)
+    if (['唐诗', '宋词', '宋诗'].includes(p.group)) assert.equal(p.group[0], p.author[0])
+    assert(/^[a-z0-9]+$/.test(p.id))
+    assert.match(p.text, /[。！？]$/)
     assert(findPoems(p.title, p.tags[0]).includes(p))
   }
   assert.deepEqual(findPoems('杜牧 白云 深处', '秋日'), [poems[0]])
@@ -32,11 +44,30 @@ test('选诗输出仅采信库内标识，去重并忽略伪造原文、作者�
   assert.equal(result[0].author, '唐 · 柳宗元')
   assert.throws(() => readPicks('{"picks":[{},null]}'), /库内/)
   assert.throws(() => readPicks('残缺'), /JSON/)
-  const format = suggestFormat().json_schema
+  const choices = shortlist('春水')
+  const format = suggestFormat(choices).json_schema
   assert.equal(format.name, 'flux_poems')
-  assert.deepEqual(format.schema.properties.picks.items.properties.id.enum, poems.map((p) => p.id))
-  assert.match(suggestBrief('春水', true), /附图/)
-  assert.doesNotMatch(suggestBrief('春水', false), /附图/)
+  assert.deepEqual(format.schema.properties.picks.items.properties.id.enum, choices.map((p) => p.id))
+  assert.match(suggestBrief('春水', true, choices), /附图/)
+  assert.doesNotMatch(suggestBrief('春水', false, choices), /附图/)
+})
+
+test('本地预选匹配词人、原句与意象，小分类也只发入选的开篇，拒绝越界推荐', () => {
+  const wish = '江南水乡的宋词，苏轼'
+  const rows = shortlist(wish)
+  assert.equal(rows.length, 24)
+  assert(rows.every((p) => p.group === '宋词'))
+  assert(rows[0].author.includes('苏轼'))
+  assert.equal(shortlist('千里共婵娟')[0].title, '水调歌头·明月几时有')
+  assert(shortlist('想画枫叶').slice(0, 2).some((p) => p.id === 'shanxing'))
+  const small = findPoems('', '', '元曲')
+  assert.equal(shortlist('', small).length, small.length)
+  assert.notDeepEqual(shortlist('', poems, 0), shortlist('', poems, 1))
+  const text = suggestBrief(wish, false, rows)
+  assert(text.length < 2300)
+  assert(!text.includes('千里共婵娟'))
+  for (const p of rows) assert(text.includes('\n' + p.id + ' '))
+  assert.throws(() => readPicks('{"picks":[{"id":"shanxing","reason":"越界"}]}', rows), /候选/)
 })
 
 test('四种版式、六种画幅与两种书写方向均保留原作，题字落在安全区内', () => {
@@ -48,6 +79,7 @@ test('四种版式、六种画幅与两种书写方向均保留原作，题字�
       const block = typeset(validateCard(c))
       const body = block.rows.filter((r) => r.kind === 'verse').flatMap((r) => r.letters).join('')
       assert.equal(matchPoem(body), poem)
+      for (const r of block.rows) if (r.kind === 'verse') assert(!/^[，。！？、；]/.test(r.letters[0]), poem.title)
       assert.equal(block.rows.filter((r) => r.seal).length, 1)
       assert.equal(Math.max(w,h), 2160)
       assert(block.left > 0 && block.top > 0 && block.left + block.blockW < w && block.top + block.blockH < h)
