@@ -12,6 +12,8 @@
     "pack:ood": "node scripts/deploy-ood.mjs --build --check",
     "deploy": "node scripts/deploy-ood.mjs",
     "deploy:verify": "node scripts/deploy-ood.mjs --workflow-dv",
-    "probe": "node scripts/deploy-ood.mjs --probe"
+    "probe": "node scripts/deploy-ood.mjs --probe",
+    "test:notify-ui": "node tests/notify-ui.mjs",
+    "test:notify": "node scripts/notify-dv.ts"
   }
 }

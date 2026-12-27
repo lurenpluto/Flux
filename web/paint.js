@@ -1,4 +1,5 @@
 import { ask, copy } from './dialogs.js'
+import { diagnosticText, modelTimeout } from './aicc.js'
 import { icon } from './icons.js'
 import { $, callDetails, esc, pressed } from './view.js'
 import { breakdown, usageLabel } from './usage.js'
@@ -19,6 +20,7 @@ export async function renderer(context) {
     error = '',
     start = 0
   let trace, preparation = [], retries = []
+  const failures = new WeakMap()
   const done = () => batch.items.filter((i) => i.done).length
   const complete = () => done() === batch.items.length
   const queued = () => batch.items.filter((i) => !i.done && !i.sent && !i.error)
@@ -59,8 +61,16 @@ export async function renderer(context) {
     warn()
     if (batch) {
       if (!trace) {
-        trace = callDetails()
+        trace = callDetails(copy)
         trace.report({ step: '已恢复本机进度 · ' + done() + ' 张已保存' })
+        for (const item of batch.items) {
+          if (!item.error || item.done) continue
+          trace.report({
+            step: ['第 ' + (batch.items.indexOf(item) + 1) + ' 张', modelInfo(item)].filter(Boolean).join(' · '),
+            taskId: item.taskId,
+          })
+          explainFailure(item)
+        }
         const restored = trace
         os.usage.load(batch.items).catch(() => restored.report({ usageUnavailable: true })).finally(updateUsage)
       }
@@ -235,7 +245,7 @@ export async function renderer(context) {
           negative: avoid.checked,
         })
         story?.submitted()
-        trace = callDetails()
+        trace = callDetails(copy)
         body.oninput = null
         body.scrollTop = 0
         error = ''
@@ -254,6 +264,43 @@ export async function renderer(context) {
       : item.selected
       ? '预选 · ' + item.selected
       : ''
+  function explainFailure(item, info, waited) {
+    const { key, taskId } = item
+    const log = trace
+    const index = batch.items.indexOf(item)
+    const frame = '第 ' + (index + 1) + ' 张'
+    const seconds = (ms) => (Math.max(0, ms) / 1000).toFixed(1) + ' 秒'
+    function show(details, update = false) {
+      const title = modelTimeout(details) ? '模型服务请求超时' : item.error
+      const timing = details?.elapsedMs != null ? '任务耗时 ' + seconds(details.elapsedMs)
+        : waited != null ? '本次等待 ' + seconds(waited) : ''
+      const retry = details?.retried && 'AICC 已重试同一模型'
+      const summary = [title, timing, retry].filter(Boolean).join(' · ')
+      failures.set(item, summary)
+      const node = get('[data-failure="' + index + '"]')
+      if (node) node.textContent = summary
+      const text = diagnosticText(details)
+      if (update && text === diagnosticText(info)) {
+        if (details.elapsedMs != null || retry) {
+          log.report({ error: [frame, timing, retry].filter(Boolean).join(' · ') })
+        }
+        return
+      }
+      log.report({ error: [
+        frame + ' · ' + summary,
+        text && !summary.includes(text) ? text : '',
+        /timed out after/i.test(details?.message || '') ? '服务报错中的超时值可能是配置上限，实际耗时以任务记录为准。' : '',
+      ].filter(Boolean).join('\n') })
+    }
+    if (!item.failed || !taskId || !os.failureDetails) return show(info)
+    const live = waited != null
+    if (live) show(info)
+    os.failureDetails(taskId).catch(() => undefined).then((record) => {
+      if (trace !== log || !batch?.items.includes(item) || item.key !== key || item.done || item.taskId !== taskId) return
+      if (record) show({ ...info, ...record }, live)
+      else if (!live) show(info)
+    })
+  }
   function updateUsage() {
     const summary = get('.paint-usage')
     if (!summary || !batch) return
@@ -331,7 +378,7 @@ export async function renderer(context) {
             ${
           item.taskId ? `<details><summary>任务 ID</summary><code>${esc(item.taskId)}</code></details>` : ''
         }
-            ${item.error ? `<p class="paint-error">${esc(item.error)}</p>` : ''}
+            ${item.error ? `<p class="paint-error" data-failure="${i}">${esc(failures.get(item) || item.error)}</p>` : ''}
           </div>
           ${
           !busy && !item.done && (item.error || item.sent)
@@ -362,7 +409,10 @@ export async function renderer(context) {
       }
       <button class="btn" data-fold>收起</button></div>`
       : `<p>${
-        complete() ? '已加入「我的系列」。可点击缩略图查看原图。' : '取回已有任务不会再次调用模型。'
+        complete() ? '已加入「我的系列」。可点击缩略图查看原图。'
+          : batch.items.some((item) => item.failed && item.sent)
+          ? '可在上方「设置」切换模型。重新生成可能再次计费。'
+          : '取回已有任务不会再次调用模型。'
       }</p>
       <div class="group"><button class="btn" data-finish>${complete() ? '完成' : '结束本组'}</button>
       ${done() ? '<button class="btn" data-share-batch>' + icon('share') + '分享到 HomeStation</button>' : ''}
@@ -391,7 +441,8 @@ export async function renderer(context) {
             glyph: 'roll',
             detail: '上次 · ' + (item.actual || item.selected || describe(item.choice ?? batch.choice)) +
               '\n本次 · ' + describe(choice),
-            note: '如需找回上次生成的原图，请取消并选择「取回结果」。',
+            note: item.failed ? '上次任务已失败。将使用原提示词和当前 Skill 重新提交。'
+              : '如需找回上次生成的原图，请取消并选择「取回结果」。',
           },
         )) return
         if (item.sent) {
@@ -469,6 +520,7 @@ export async function renderer(context) {
         current = item
         prepareFrame(batch, item, choice)
         delete item.error
+        failures.delete(item)
         start = Date.now()
         phase = item.sent ? '正在取回' : '正在准备'
         trace.report({
@@ -476,7 +528,7 @@ export async function renderer(context) {
           phase, taskId: item.taskId,
         })
         progress()
-        await runFrame(batch, item, context, (patch) => {
+        const info = await runFrame(batch, item, context, (patch) => {
           trace.report(patch)
           updateUsage()
           if (patch.phase) phase = patch.phase
@@ -486,8 +538,11 @@ export async function renderer(context) {
             el.closest('article').querySelector('small').textContent = modelInfo(item)
           }
         })
-        trace.report({ phase: item.done ? '本张已保存' : '本张未完成', error: item.error })
-        if (!item.done) break
+        trace.report({ phase: item.done ? '本张已保存' : '本张未完成' })
+        if (!item.done) {
+          explainFailure(item, info, Date.now() - start)
+          break
+        }
       }
       if (complete()) await db.keepRender(null)
     } catch (e) {

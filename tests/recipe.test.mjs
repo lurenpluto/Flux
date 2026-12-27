@@ -129,3 +129,20 @@ test('上传图片配方往返，拒绝非法图源、色值、缺失字段与�
     assert.throws(() => restore({ ...d, ...change }))
   }
 })
+
+test('只补全缺失的末尾右括号，保留文本里的引号和括号，拒绝截断的配方', () => {
+  const d = start()
+  const data = { insight: '木牌上的 "{" 和 }', fields: d.fields }
+  const json = JSON.stringify(data)
+  const fixes = []
+  const read = (raw) => applyAnswer(d, raw, 'analyze', (fixed) => fixes.push(fixed))
+  assert.deepEqual(read(json).fields, d.fields)
+  assert.deepEqual(fixes, [])
+  assert.deepEqual(read(json.slice(0, -1)).fields, d.fields)
+  assert.deepEqual(fixes, [json])
+  for (const bad of [
+    json.slice(0, -2), json.slice(0, -8), json + '说明', json + json,
+    json.slice(0, -1) + ',', '{"fields":{}', JSON.stringify({ fields: { ...d.fields, light: {} } }).slice(0, -1),
+  ]) assert.throws(() => read(bad))
+  assert.deepEqual(fixes, [json])
+})

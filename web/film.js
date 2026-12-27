@@ -127,7 +127,7 @@ export async function filmStudio({ os, db, library, preference, settings, viewSe
         ${series ? '<label class="switch"><input id="film-compress" type="checkbox">改用压缩副本</label><p>默认使用 OOD 原图。遇到模型素材读取失败时，可改用 JPEG 副本。</p>' : ''}
       </details>`
     body.scrollTop = 0
-    trace = callDetails()
+    trace = callDetails(copy)
     body.append(trace.el)
     const notes = get('#film-notes'), aspect = get('#film-aspect'), duration = get('#film-seconds')
     const motion = get('#film-motion')
@@ -506,7 +506,7 @@ export async function filmStudio({ os, db, library, preference, settings, viewSe
       job = null
       await save(null)
     } else {
-      trace = callDetails()
+      trace = callDetails(copy)
       trace.report(job)
       resume()
       updateDock()

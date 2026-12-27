@@ -14,11 +14,25 @@ export const small = (action, title, glyph, attrs = '') =>
   `<button class="icon" data-act="${action}" aria-label="${esc(title)}" title="${esc(title)}" ${attrs}>${
     icon(glyph)
   }</button>`
-export function callDetails() {
+export function callDetails(copy) {
   const el = document.createElement('details')
   el.className = 'ai-trace'
   el.innerHTML = '<summary>调用详情</summary><ol role="log" aria-label="AI 调用进度" tabindex="0"></ol>'
   const list = el.querySelector('ol')
+  const copyButton = document.createElement('button')
+  copyButton.type = 'button'
+  copyButton.className = 'text-link trace-copy'
+  copyButton.textContent = '复制详情'
+  copyButton.onclick = async () => {
+    const text = Array.from(list.children, (row) => row.textContent).join('\n')
+    try {
+      await copy(text, el.closest('dialog') ?? document.body)
+      copyButton.textContent = '已复制'
+    } catch {
+      copyButton.textContent = '复制受限，请手动选择'
+    }
+  }
+  el.append(copyButton)
   const start = Date.now()
   let last = {}, offset
   list.onscroll = () => {
@@ -32,7 +46,8 @@ export function callDetails() {
   function log(text, kind = '') {
     const row = document.createElement('li')
     const time = document.createElement('time')
-    time.textContent = Math.floor((Date.now() - start) / 1000) + 's'
+    time.textContent = Math.floor((Date.now() - start) / 1000) + 's '
+    copyButton.textContent = '复制详情'
     row.className = kind
     row.append(time, document.createTextNode(text))
     list.append(row)
@@ -51,6 +66,7 @@ export function callDetails() {
     if (patch.selected && patch.selected !== last.selected) {
       log('预选模型 · ' + patch.selected + (patch.provider ? ' · ' + patch.provider : ''))
     }
+    if (patch.structured) log('已请求 JSON Schema 格式的配方')
     if (patch.routeUnavailable) log('未能预览路由，等待 AICC 回报')
     if (patch.trackingUnavailable) log('实时进度暂不可用，继续等待回执')
     if (patch.usageUnavailable && !last.usageUnavailable) log('用量补查暂不可用')

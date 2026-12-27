@@ -571,7 +571,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       if (!resume) {
         data = {}
         trace?.el.remove()
-        trace = callDetails()
+        trace = callDetails(copy)
         job.trace = trace
         status.append(trace.el)
       }
@@ -620,8 +620,12 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       try {
         raw = resume ? await os.resume(data.taskId, report, data.query) : await os.run(d, task, report, choice, story)
         reply.value = raw
-        const next = story ? readStory(parseAnswer(raw), story.count) : applyAnswer(d, raw, task)
-        report({ phase: '结果已就绪', ended: true })
+        let repaired
+        const next = story ? readStory(parseAnswer(raw), story.count) : applyAnswer(d, raw, task, (fixed) => {
+          repaired = fixed
+        })
+        if (repaired) reply.value = repaired
+        report({ phase: repaired ? '结果已就绪 · 已在本地补全 JSON 末尾括号' : '结果已就绪', ended: true })
         if (story) return review(next)
         preview.innerHTML = outputPreview(next, task)
         preview.hidden = false

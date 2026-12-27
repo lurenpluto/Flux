@@ -30,7 +30,7 @@ function fixture(fields) {
   }
   globalThis.modelRpc = (method, request) => {
     globalThis.events.push({ method, request })
-    const vision = { api_types: ['llm'], capabilities: { vision: true } }
+    const vision = { api_types: ['llm'], capabilities: { vision: true, json_schema: true } }
     if (method === 'models.list' && request.view === 'use') {
       return {
         models: [
@@ -140,6 +140,8 @@ export async function settingsUI(a, b) {
   assert.match(await el('.ai-meta').innerText(), /324 tokens/)
   assert.equal(event.method, 'chat.completions.create')
   assert.equal(event.request.exact_model, high)
+  assert.equal(event.request.response_format.json_schema.name, 'flux_recipe')
+  assert.equal(event.request.response_format.json_schema.strict, true)
   assert.equal(event.request.web_search, false)
   assert(!event.request.logical_model && !event.request.route_group)
   assert.equal(event.request.messages[0].content[1].type, 'image')

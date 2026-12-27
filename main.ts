@@ -43,7 +43,7 @@ const tick = worker(
     p: { name: string },
     r: { id: string; day: string; state: string; step: string; image: { id: string } },
   ) => {
-    await buckyos.getServiceRpcClient('msg-center').call('notify.send', notice(p, r, owner, zone))
+    return await buckyos.getServiceRpcClient('msg-center').call('notify.send', notice(p, r, owner, zone))
   },
   { error: unavailable },
 )

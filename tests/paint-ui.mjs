@@ -11,6 +11,10 @@ async function mockImages({ id, ready }) {
   globalThis.scene = load
   const [forest, city] = await Promise.all([load('forest'), load('city')])
   const source = { kind: 'named_object', obj_id: id }
+  const timedOut = {
+    code: 'provider_error', message: 'provider studio: HTTP request timed out after 600s https://private.invalid/secret',
+    retriable: true, details: { request_id: 'aicc-remix', http_status: null },
+  }
   globalThis.renderCalls = []
   globalThis.usageQueries = []
   const metering = {
@@ -60,6 +64,13 @@ async function mockImages({ id, ready }) {
         task_id: r.task_id,
         schema_id: 'aicc.compute/v1',
       }
+      if (r.task_id === 'old-route') {
+        return { task: {
+          ...record, phase: 'Terminal', outcome: 'Failed', created_at: 10000, completed_at: 106193,
+          error: { code: timedOut.code, message: timedOut.message, detail: timedOut },
+          progress: { progress: { status: 'same_model_retry' } },
+        } }
+      }
       if (r.task_id === 'delayed' && !ready) return { task: { ...record, phase: 'Running' } }
       if (r.task_id === 'initial' || r.task_id.startsWith('t-')) throw Error('task_not_found')
       const output = { value: { images: [forest] }, usage: metering.delayed }
@@ -69,7 +80,7 @@ async function mockImages({ id, ready }) {
       const log = globalThis.renderCalls
       log.push({ method, request: r })
       if (method === 'image.img2img' && r.exact_model === 'reference@studio') {
-        return { task_id: 'old-route', status: 'failed', error: { code: 'unavailable' } }
+        return { task_id: 'old-route', status: 'failed', error: timedOut, route_trace: { final_model: r.exact_model } }
       }
       if (!ready && log.length === 2) {
         return { task_id: 'failure', status: 'failed', usage: metering.failure, error: { code: 'provider_unavailable' } }
@@ -248,12 +259,39 @@ export async function paintUI(a, b, output, scope) {
   assert.equal(img.request.images[0].mime, 'image/jpeg')
   assert.equal(img.request.exact_model, 'reference@studio')
   assert(!('n' in img.request))
+  for (const reload of [false, true]) {
+    if (reload) {
+      await p.reload()
+      await p.evaluate(mockImages, { ...output, ready: true })
+      await a.status('已同步')
+      await click('#paintDock')
+    }
+    await el('[data-failure="0"]').filter({ hasText: '模型服务请求超时 · 任务耗时 96.2 秒 · AICC 已重试同一模型' }).waitFor()
+    assert.equal(await el('[data-take]').count(), 0)
+    assert.match(await el('.frame-usage').innerText(), /token 用量未上报/)
+    await click('#paint .ai-trace summary')
+    await click('#paint .trace-copy')
+    await el('#paint .trace-copy').filter({ hasText: '已复制' }).waitFor()
+    const trace = await p.evaluate(() => navigator.clipboard.readText())
+    for (const s of ['任务 ID · old-route', 'reference@studio', 'provider_error', '请求 ID aicc-remix',
+      '服务标记为可重试', '96.2 秒', '配置上限']) assert(trace.includes(s), trace)
+    assert.doesNotMatch(trace, /secret|private.invalid/)
+    assert(await a.fit())
+    if (reload) {
+      assert.equal((await calls()).length, 0)
+      await p.screenshot({ path: 'test-results/paint-timeout.png', animations: 'disabled' })
+    }
+    await click('#paint .ai-trace summary')
+  }
+  console.log('PASS 生图超时显示任务实际耗时和重试，刷新补查并复制脱敏诊断，不重复生图')
   await switchModel()
   await p.screenshot({ path: 'test-results/new-model.png', animations: 'disabled' })
   await acceptRetry(0)
   await el('#paint-title').filter({ hasText: '作品已保存' }).waitFor()
   assert.match(await meter.innerText(), /token 用量未上报/)
   assert.match(await el('.frame-usage').innerText(), /图片计量 1 张/)
+  assert.equal(await el('[data-failure]').count(), 0)
+  assert.equal((await calls()).length, 1)
   const remix = (await calls()).at(-1)
   assert.equal(remix.method, 'image.img2img')
   assert.equal(remix.request.exact_model, newer)

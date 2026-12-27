@@ -9,12 +9,15 @@ import {
   localTime,
   meteredCalls,
   newRun,
+  nextChapterTime,
   paintChoice,
+  pickRoute,
   planKey,
   retryRun,
   runKey,
   timeline,
 } from '../web/daily.js'
+import { readVote } from '../web/serial.js'
 import { publisher } from '../web/station.js'
 import { initial } from '../web/preferences.js'
 import { start } from '../web/recipe.js'
@@ -131,6 +134,7 @@ function fixture(patch = {}) {
   const notify = async (p, r) => {
     const payload = notice(p, r, 'alice', 'test.example')
     calls.push({ stage: r.state === 'failed' ? 'failure' : 'notify', key: payload.idempotency_key, payload })
+    return { notify_id: r.id, kind: payload.kind }
   }
   const tick = (n = 0, deliver = notify) => worker(api, deliver, { ...opts, now: () => opts.now() + n * day })()
   async function retry() {
@@ -621,4 +625,236 @@ test('发布前核对本人、发布协议、原图和范围，发帖响应丢�
   assert(!calls.includes('publish.create'))
   assert.deepEqual(await send(), { key: 'flux-' + r.id, entry: 'once' })
   assert.deepEqual(calls.slice(-3), ['object.register', 'publish.create', 'publish.task'])
+})
+
+const chapter = {
+  title: '星光茶杯',
+  body: '小猫在杯底发现了一张会发光的地图。',
+  cast: 'Milo 是戴红围巾的橘猫，Luna 是一只蓝眼白猫。',
+  memory: '云鲸把星图留在了杯底，尚未找到风车。',
+  options: ['跟着云鲸去风车', '带着星图潜进深海'],
+}
+
+function serialized(values = {}) {
+  const f = fixture({ serial: { cast: '' }, ...values })
+  const invoke = f.api.invoke
+  f.api.invoke = async (...args) => {
+    const answer = await invoke(...args)
+    if (args[2] === 'vary') return JSON.stringify({ ...JSON.parse(answer), episode: chapter })
+    return answer
+  }
+  return f
+}
+
+test('故事开篇一次完成正文、设定、两条走向与配方，消息中心的选择进入次日衍生', async () => {
+  const f = serialized()
+  await f.tick()
+  const [first] = await f.daily.runs()
+  assert.equal(first.state, 'done', first.error)
+  assert.equal(first.schema, 'flux.run.v4')
+  assert.equal(first.config.schema, 'flux.plan.v3')
+  assert.equal(first.episode.number, 1)
+  assert.equal(first.context.via, 'opening')
+  assert(first.image.prompt.includes(chapter.cast))
+  assert(first.captionInstruction.includes(chapter.body))
+  assert(!first.captionInstruction.includes(chapter.memory))
+  assert.deepEqual(f.calls.map((c) => c.stage), ['vary', 'image', 'caption', 'notify'])
+  const ask = f.calls.at(-1).payload
+  assert.equal(ask.kind, 'input')
+  assert.equal(ask.expires_at_ms, at('2026-12-22T00:00:00'))
+  assert.deepEqual(ask.prompt.controls[0].options.map((o) => o.value), ['a', 'b', 'auto'])
+  const view = {
+    ...ask,
+    notify_id: first.ballot.id,
+    status: 'answered',
+    result: { action: 'answer', values: { option: 'b' }, submitted_at: first.ballot.until - 1 },
+  }
+  assert.throws(() => readVote({ ...view, to_user: 'bob' }, first, 'alice', 'test.example'))
+  assert.throws(() => readVote({ ...view, notify_id: 'wrong' }, first, 'alice', 'test.example'))
+  assert.equal(readVote({ ...view, status: 'expired' }, first, 'alice', 'test.example'), undefined)
+  assert.equal(
+    readVote(
+      {
+        ...view,
+        closed_at_ms: first.ballot.until + 50,
+        result: { ...view.result, submitted_at: first.ballot.until + 50 },
+      },
+      first,
+      'alice',
+      'test.example',
+    ),
+    undefined,
+  )
+  f.api.readVote = async (r) => readVote(view, r, 'alice', 'test.example')
+  await Promise.all([f.tick(1), f.tick(1)])
+  const [second] = await f.daily.runs()
+  assert.equal(second.state, 'done', second.error)
+  assert.equal(second.episode.number, 2)
+  assert.equal(second.context.via, 'message')
+  assert.equal(second.context.previous, first.id)
+  assert(second.instruction.includes(chapter.options[1]))
+  assert(second.instruction.includes(chapter.memory))
+  assert(second.instruction.includes(chapter.cast))
+  assert.equal(f.calls.filter((c) => c.stage === 'image').length, 2)
+  assert(outputs(f.p, second).some((x) => x.label === '剧情记忆'))
+})
+
+test('不答、关闭通知、过期、服务中断均按时推进，静默连载也可以选下一章', async () => {
+  for (const mode of ['quiet', 'expired', 'unavailable', 'surprise', 'disabled']) {
+    const f = serialized({ caption: 'off', notify: mode !== 'quiet' })
+    if (mode === 'disabled') {
+      await f.tick(0, async () => {
+        throw Object.assign(Error(), { code: 'NOTIFY_DISABLED' })
+      })
+    } else await f.tick()
+    const [first] = await f.daily.runs()
+    if (mode === 'quiet') await pickRoute(f.daily, f.p, first, 'a', epoch + 3600000)
+    f.api.readVote = async () => {
+      if (mode === 'unavailable') throw Error('offline')
+      if (mode === 'surprise') return 'auto'
+    }
+    await f.tick(1)
+    const [next] = await f.daily.runs()
+    assert.equal(next.state, 'done', next.error)
+    assert.equal(
+      next.context.via,
+      { quiet: 'flux', unavailable: 'unavailable', surprise: 'message' }[mode] ?? 'auto',
+    )
+    if (mode !== 'quiet') assert.match(next.instruction, /突破备选方向/)
+    assert.equal(next.episode.number, 2)
+    assert.equal(next.caption, undefined)
+  }
+})
+
+test('跨端选择按版本写入，画室优先，切换连载重新开始，可在原计划修改角色', async () => {
+  const f = serialized({ serial: { cast: '白猫总带着蓝伞' } })
+  await f.tick()
+  const [first] = await f.daily.runs()
+  assert.equal(first.episode.cast, '白猫总带着蓝伞')
+  const selected = await pickRoute(f.daily, f.p, first, 'a', epoch + 3600000)
+  await assert.rejects(pickRoute(f.daily, f.p, first, 'b', epoch + 3600000), /已更新/)
+  const updated = edit(f, { serial: { cast: '白猫戴蓝帽' } }, () => f.p.choices.vary)
+  assert.equal(updated.serial.id, f.p.serial.id)
+  await f.daily.save(updated)
+  f.api.readVote = async () => 'b'
+  await f.tick(1)
+  const [next] = await f.daily.runs()
+  assert.equal(next.context.direction, chapter.options[0])
+  assert.equal(next.episode.cast, '白猫戴蓝帽')
+  await assert.rejects(pickRoute(f.daily, f.p, selected, 'b', epoch + day), /下一章/)
+  await f.daily.save(edit(f, { serial: undefined }, () => f.p.choices.vary))
+  assert.equal(f.p.schema, 'flux.plan.v2')
+  await f.daily.save(edit(f, { serial: { cast: '' } }, () => f.p.choices.vary))
+  assert.notEqual(f.p.serial.id, updated.serial.id)
+  await f.tick(2)
+  assert.equal((await f.daily.runs())[0].episode.number, 1)
+})
+
+test('错误的剧情结果不生成图片，重试沿用已确定的走向和原始衍生指令', async () => {
+  const f = serialized()
+  await f.tick()
+  f.api.readVote = async () => 'b'
+  const normal = f.api.invoke
+  f.api.invoke = async () =>
+    JSON.stringify({ fields: start().fields, episode: { ...chapter, options: ['A', 'A'] } })
+  await f.tick(1)
+  const [bad] = await f.daily.runs()
+  assert.equal(bad.state, 'failed')
+  assert.equal(bad.step, 'vary')
+  assert(!bad.work)
+  assert.equal(f.calls.at(-1).payload.kind, 'notice')
+  f.api.readVote = async () => 'a'
+  f.api.invoke = normal
+  await f.retry()
+  await f.tick(1)
+  const [good] = await f.daily.runs()
+  assert.equal(good.state, 'done', good.error)
+  assert.equal(good.instruction, bad.instruction)
+  assert.equal(good.context.direction, chapter.options[1])
+  assert.equal(good.episode.number, 2)
+})
+
+test('互动截止按下个实际创作日计算，兼顾周末、月上限、夏令时和结束日期', async () => {
+  const f = serialized({ limit: 1 })
+  await f.tick()
+  const [r] = await f.daily.runs()
+  assert.equal(r.ballot.until, at('2027-01-01T00:00:00'))
+  const ny = { ...f.p, zone: 'America/New_York', time: '02:30', days: [0] }
+  assert.equal(nextChapterTime(ny, [], '2026-03-06'), at('2026-03-08T07:00:00'))
+  assert.equal(nextChapterTime({ ...ny, time: '01:30' }, [], '2026-10-28'), at('2026-11-01T05:30:00'))
+  const final = serialized({ end: '2026-12-21' })
+  await final.tick()
+  assert.equal(final.calls.at(-1).payload.kind, 'notice')
+  assert.throws(() => serialized({ locks: ['story'] }), /剧情不能锁定/)
+})
+
+test('互动通知回执丢失后可按原键和截止时间重发，保留原画和用户选项', async () => {
+  const f = serialized()
+  let original
+  await f.tick(0, async (p, r) => {
+    original = notice(p, r, 'alice', 'test.example')
+    return {}
+  })
+  const [failed] = await f.daily.runs()
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.step, 'notify')
+  assert(failed.work)
+  assert.equal(failed.ballot, undefined)
+  await pickRoute(f.daily, f.p, failed, 'auto', epoch + 3600000)
+  await f.retry()
+  await f.tick()
+  const [done] = await f.daily.runs()
+  assert.equal(done.state, 'done', done.error)
+  assert.equal(done.work, failed.work)
+  assert.equal(done.pick, 'auto')
+  assert.deepEqual(f.calls.at(-1).payload, original)
+  assert.equal(f.calls.filter((c) => c.stage === 'image').length, 1)
+})
+
+test('未保存的草稿不进入下一章，文案失败后的已保存章节仍能续写', async () => {
+  const f = serialized()
+  const paint = f.api.paint
+  f.api.paint = async () => {
+    throw Object.assign(Error('图片失败'), { terminal: true })
+  }
+  await f.tick()
+  const [draft] = await f.daily.runs()
+  assert(!draft.work)
+  assert(draft.episode)
+  f.api.paint = paint
+  const invoke = f.api.invoke
+  f.api.invoke = async (...args) => args[2] === 'caption' ? 'not a caption' : invoke(...args)
+  await f.tick(1)
+  const [saved] = await f.daily.runs()
+  assert.equal(saved.step, 'caption')
+  assert.equal(saved.state, 'failed')
+  assert.equal(saved.episode.number, 1)
+  assert(saved.work)
+  f.api.invoke = invoke
+  await f.tick(2)
+  const [next] = await f.daily.runs()
+  assert.equal(next.episode.number, 2)
+  assert.equal(next.context.previous, saved.id)
+  assert.equal(next.context.via, 'auto')
+})
+
+test('互动选择校验来源与截止时间，不能把普通执行记录改成连载', async () => {
+  const f = serialized()
+  await f.tick()
+  const [r] = await f.daily.runs()
+  const view = {
+    ...f.calls.at(-1).payload,
+    notify_id: r.ballot.id,
+    status: 'answered',
+    result: { action: 'answer', values: { option: 'b' } },
+  }
+  assert.equal(readVote(view, r, 'alice', 'test.example'), undefined)
+  assert.throws(
+    () => readVote({ ...view, source: { link: 'https://another.example/' } }, r, 'alice', 'test.example'),
+    /不匹配/,
+  )
+  assert.equal(readVote({ ...view, closed_at_ms: r.ballot.until - 100 }, r, 'alice', 'test.example'), 'b')
+  assert.throws(() => runKey({ ...r, askUntil: r.askUntil + 1 }), /截止/)
+  assert.throws(() => runKey({ ...r, pick: 'c' }), /选择/)
+  assert.throws(() => runKey({ ...r, schema: 'flux.run.v3' }), /旧记录/)
 })

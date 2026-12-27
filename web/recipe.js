@@ -302,7 +302,20 @@ export function restore(o) {
   return d
 }
 
-export function handoff(d, task) {
+export function recipeFormat() {
+  const object = (properties) => ({
+    type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+  })
+  const text = { type: 'string' }
+  const description = object({ zh: text, en: text })
+  const fields = object(Object.fromEntries(keys.map((key) => [key, description])))
+  return {
+    type: 'json_schema',
+    json_schema: { name: 'flux_recipe', strict: true, schema: object({ insight: text, fields }) },
+  }
+}
+
+export function handoff(d, task, extraFields) {
   const format = formats[d.format] + ' · ' + d.aspect
   const fields = JSON.stringify(d.fields, null, 2)
   const seed = '题名 ' + d.title + '，用途 ' + format + (d.idea ? '，原始想法 ' + d.idea : '')
@@ -322,23 +335,39 @@ export function handoff(d, task) {
         '。保留这些锁定字段 ' +
         d.locks.join(', ') + '。锁定项若缺少英文，只补上对应翻译。替换相关元素，避免材质或时空冲突。') +
     '\n' + seed +
-    '\n返回严格 JSON，形如 {"insight":"最值得保留的三个视觉特征","fields":{"style":{"zh":"…","en":"…"}}}。fields 必须完整包含 ' +
+    '\n返回严格 JSON，形如 ' + JSON.stringify({
+      insight: '最值得保留的三个视觉特征',
+      fields: Object.fromEntries(keys.map((key) => [key, { zh: '…', en: '…' }])),
+      ...extraFields,
+    }) + '。fields 必须完整包含 ' +
     keys.map((k) => k + '（' + dimensions[k] + '）').join('、') +
-    '。每项 zh 和 en 分别用具体的中文、英文描述，不用标题或标签。scene 要体现空间层次，motion 描述可动元素。不要解释或输出代码块。' +
+    '。每项 zh 和 en 分别用一至两句具体的中文、英文描述，不用标题或标签。scene 要体现空间层次，motion 描述可动元素。确保所有括号闭合，不要解释或输出代码块。' +
     (analyze ? (d.colors.length ? '\n参考配色 ' + d.colors.join(' ') : '') : '\n当前配方\n' + fields)
 }
 
-export function parseAnswer(raw) {
+export function parseAnswer(raw, onRepair) {
   const answer = raw.trim().replace(/^\x60{3}(?:json)?/i, '').replace(/\x60{3}$/, '')
   try {
     return JSON.parse(answer)
   } catch {
-    throw Error('未读到正确的 JSON，请按任务说明返回完整结果')
+    if (answer.startsWith('{') && answer.endsWith('}')) {
+      const fixed = answer + '}'
+      let parsed
+      try {
+        parsed = JSON.parse(fixed)
+      } catch {}
+      if (parsed?.fields) {
+        readFields(parsed.fields, true)
+        onRepair?.(fixed)
+        return parsed
+      }
+    }
+    throw Error('返回的 JSON 不完整或格式有误，请检查字段内容和末尾括号')
   }
 }
 
-export function applyAnswer(d, raw, task) {
-  const parsed = parseAnswer(raw)
+export function applyAnswer(d, raw, task, onRepair) {
+  const parsed = parseAnswer(raw, onRepair)
   if (task === 'polish') {
     if (!plain(parsed?.zh, 12000) || !plain(parsed?.en, 12000)) throw Error('需要完整的 zh 和 en 提示词')
     return { ...d, edits: { ...d.edits, [scope(d, 'zh')]: parsed.zh, [scope(d, 'en')]: parsed.en } }

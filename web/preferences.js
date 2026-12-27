@@ -96,6 +96,7 @@ export function modelsFor(data, stage) {
     if (!item.variants.some((v) => v.id === id)) {
       item.variants.push({
         id, level, label: levels[level], stream: row.capabilities?.streaming === true,
+        jsonSchema: row.capabilities?.json_schema === true,
         ...(stage === 'video' && row.capabilities?.video_generation ? { video: row.capabilities.video_generation } : {}),
       })
     }

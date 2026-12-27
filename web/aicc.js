@@ -1,4 +1,5 @@
 import { apiType, groupsFor, initial, modelsFor, routeOptions, sameGroup, stages } from './preferences.js'
+import { recipeFormat } from './recipe.js'
 import { imageUsage, tokens } from './usage.js'
 import { noVideoModels, supportsVideo } from './video.js'
 
@@ -18,7 +19,7 @@ const phases = {
 }
 const states = {
   submitted: '已提交给 AICC',
-  same_model_retry: 'AICC 正在重试',
+  same_model_retry: 'AICC 已开始重试，等待模型返回',
   running: '模型处理中',
   provider_task_started: '模型服务已接收',
   provider_progress: '模型处理中',
@@ -26,7 +27,7 @@ const states = {
 }
 
 export function taskUpdate(record) {
-  const info = record.progress?.progress
+  const info = record.phase === 'Terminal' ? undefined : record.progress?.progress
   const value = info?.events?.find((event) => event.kind === 'delta')?.value
   const delta = value?.content ?? value
   const snippet = ['text', 'text_delta'].includes(delta?.type) && typeof delta.text === 'string'
@@ -84,6 +85,19 @@ export function modelError(error) {
     if (message) info.message = message
   }
   return info
+}
+
+export const modelTimeout = (info) => /time[d ]*out|超时/i.test(info?.message || '')
+
+export function diagnosticText(info) {
+  if (!info) return ''
+  return [
+    info.message,
+    info.code,
+    info.http ? 'HTTP ' + info.http : '',
+    info.retriable === true ? '服务标记为可重试' : info.retriable === false ? '服务标记为不可重试' : '',
+    info.requestId ? '请求 ID ' + info.requestId : '',
+  ].filter(Boolean).join(' · ')
 }
 
 function failed(label, error, fallback) {
@@ -182,7 +196,7 @@ export function aicc(os, app, user, check) {
         const selected = list.flatMap((item) => item.variants).find((v) => v.id === choice.model)
         if (!selected) throw Error('指定模型不可用或不支持此操作，请在 AI 设置中重新选择')
         if (need) supportsVideo(selected.video, need)
-        return { routing, selected: selected.id, stream: selected.stream }
+        return { routing, selected: selected.id, stream: selected.stream, jsonSchema: selected.jsonSchema }
       }
       const item = list.find((item) => sameGroup(item.group, choice.group))
       if (!item) throw Error('策略组已变更或删除，请在 AI 设置中刷新并重新选择')
@@ -236,12 +250,14 @@ export function aicc(os, app, user, check) {
     if (expected && route?.selected_exact_model !== expected) {
       throw Error('预检模型与策略组指定模型不符，已停止调用，请检查 AI 中心')
     }
+    const enabled = (feature) =>
+      route?.enabled_capabilities?.includes(feature) && !route.disabled_capabilities?.includes(feature)
     return {
       routing,
       selected: route?.selected_exact_model,
       provider: route?.provider_instance_name,
-      stream: route?.enabled_capabilities?.includes('streaming') &&
-        !route.disabled_capabilities?.includes('streaming'),
+      stream: enabled('streaming'),
+      jsonSchema: enabled('json_schema'),
     }
   }
   async function findTask(key) {
@@ -265,17 +281,19 @@ export function aicc(os, app, user, check) {
     let tasks = !!os.getTaskManagerClient
     async function observe() {
       if (finished) return
+      let update
       if (live) {
         try {
           const status = await lookup(request)
           if (finished) return
           if (status) {
             taskId = status.task_id
-            report({
-              taskId, phase: phases[status.state],
+            update = {
+              taskId,
+              ...(phases[status.state] ? { phase: phases[status.state] } : {}),
               ...(status.usage_status === 'reported' ? { usage: tokens(status.usage) } : {}),
-            })
-            if (['succeeded', 'failed', 'cancelled'].includes(status.state)) return
+            }
+            if (['succeeded', 'failed', 'cancelled'].includes(status.state)) return report(update)
           }
         } catch (e) {
           if (finished || e.halt) return
@@ -287,9 +305,11 @@ export function aicc(os, app, user, check) {
           taskId ??= await findTask(key)
           if (taskId && !finished) {
             const record = await readTask(taskId)
-            if (finished || record.idempotency_key !== key) return
-            report(taskUpdate(record))
-            if (record.phase === 'Terminal') return
+            if (finished) return
+            if (record.idempotency_key === key) {
+              update = { ...update, ...taskUpdate(record) }
+              if (record.phase === 'Terminal') return report(update)
+            } else tasks = false
           }
         } catch (e) {
           if (finished || e.halt) return
@@ -297,6 +317,7 @@ export function aicc(os, app, user, check) {
         }
       }
       if (finished) return
+      if (update) report(update)
       if (live || tasks) timer = setTimeout(observe, 2000)
       else report({ trackingUnavailable: true })
     }
@@ -308,15 +329,17 @@ export function aicc(os, app, user, check) {
   }
   async function invoke(content, report, stage, choice = initial(), signal, key = crypto.randomUUID()) {
     signal?.throwIfAborted()
-    const { routing, selected, provider, stream: canStream } = await prepare(stage, choice, report)
+    const { routing, selected, provider, stream: canStream, jsonSchema } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
     const stream = !!os.getTaskManagerClient && canStream
+    const structured = jsonSchema && (stage === 'vision' || stage === 'idea')
     const request = {
       ...routing,
       execution_mode: stream ? 'stream' : 'immediate',
       idempotency_key: key,
       messages: [{ role: 'user', content }],
       max_output_tokens: 3600,
+      ...(structured ? { response_format: recipeFormat() } : {}),
     }
     await check()
     signal?.throwIfAborted()
@@ -326,7 +349,7 @@ export function aicc(os, app, user, check) {
       provider,
     })
     const query = { method: choice.mode === 'model' ? 'chat.completions.create' : 'helper.llm_chat', idempotency_key: key }
-    report({ query })
+    report({ query, structured })
     const stopTracking = track(query, report)
     let response
     try {
@@ -494,7 +517,14 @@ export function aicc(os, app, user, check) {
     pictureAddress,
     async failureDetails(id) {
       const task = await readTask(id)
-      if (task.phase === 'Terminal' && task.outcome !== 'Succeeded' && task.error) return modelError(task.error)
+      if (task.phase !== 'Terminal' || task.outcome === 'Succeeded' || !task.error) return
+      const info = modelError(task.error)
+      if (Number.isSafeInteger(task.created_at) && Number.isSafeInteger(task.completed_at) &&
+        task.created_at > 0 && task.completed_at >= task.created_at) {
+        info.elapsedMs = task.completed_at - task.created_at
+      }
+      if (task.progress?.progress?.status === 'same_model_retry') info.retried = true
+      return info
     },
     usage,
     catalog,

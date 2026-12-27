@@ -1,5 +1,6 @@
+import { decisionText } from './serial.js'
 import { $, esc } from './view.js'
-import { timed } from './aicc.js'
+import { diagnosticText, modelTimeout, timed } from './aicc.js'
 import { icon } from './icons.js'
 import { dimensions } from './catalog.js'
 import { generate } from './recipe.js'
@@ -28,7 +29,9 @@ export const noticeStatus = (r) =>
   r.state === 'failed'
     ? noticeLabel[r.timeline?.at(-1)?.notice] || ''
     : r.delivery === 'sent'
-    ? '已通知'
+    ? r.ballot ? '已发出剧情选择' : '已通知'
+    : r.delivery === 'expired'
+    ? '本章互动已结束'
     : r.delivery === 'disabled'
     ? '通知已关闭'
     : ''
@@ -48,19 +51,8 @@ function elapsed(ms) {
 
 export function errorTitle(r) {
   const d = r.timeline?.at(-1)?.diagnostic
-  if (/time[d ]*out|超时/i.test(d?.message || '')) return '模型服务请求超时'
+  if (modelTimeout(d)) return '模型服务请求超时'
   return r.error || ''
-}
-
-function diagnostic(info) {
-  if (!info) return ''
-  return [
-    info.message,
-    info.code,
-    info.http ? 'HTTP ' + info.http : '',
-    info.retriable === true ? '服务标记为可重试' : info.retriable === false ? '服务标记为不可重试' : '',
-    info.requestId ? '请求 ID ' + info.requestId : '',
-  ].filter(Boolean).join(' · ')
 }
 
 export function outputs(p, r, recipe) {
@@ -68,6 +60,14 @@ export function outputs(p, r, recipe) {
   const list = []
   const add = (label, text) => {
     if (typeof text === 'string' && text.trim()) list.push({ label, text })
+  }
+  if (r.episode) {
+    const e = r.episode
+    add('连载正文', '第 ' + e.number + ' 章 · ' + e.title + '\n' + e.body)
+    add('剧情走向', decisionText(r.context))
+    add('角色设定', e.cast)
+    add('剧情记忆', e.memory)
+    add('下一章备选', e.options.join('\n'))
   }
   add('生图提示词', r.image.prompt || r.image.positive)
   if (r.image.prompt && r.image.positive !== r.image.prompt) add('不含 Skill 的提示词', r.image.positive)
@@ -122,7 +122,7 @@ function trace(p, r, events) {
         : '',
       call?.taskId ? '任务 ID ' + call.taskId : '',
       e.error,
-      diagnostic(e.diagnostic),
+      diagnosticText(e.diagnostic),
       e.notice ? noticeLabel[e.notice] + (e.noticeStart ? ' · ' + times(e.noticeStart, e.noticeEnd) : '') : '',
     ].filter(Boolean)
     const title = steps[e.step] + ' · ' + stateText[e.state]

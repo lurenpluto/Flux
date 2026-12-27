@@ -1,3 +1,4 @@
+import { checkSerialRun, lastEpisode, routes } from './serial.js'
 import { levels } from './catalog.js'
 import { voices } from './caption.js'
 import { keys, visible } from './recipe.js'
@@ -20,7 +21,8 @@ export const steps = {
   done: '已完成',
 }
 export const audiences = { manual: '手动分享', friends: '好友可见', followers: '关注者可见', public: '公开' }
-const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2'].includes(p?.schema)
+const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2', 'flux.plan.v3'].includes(p?.schema)
+const snapshotRun = (r) => ['flux.run.v3', 'flux.run.v4'].includes(r.schema)
 export const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 
 export function localTime(zone, now = Date.now()) {
@@ -54,7 +56,13 @@ export function planKey(p) {
   ) {
     throw Error('创作计划无效，请检查配方、时间和每月上限')
   }
-  if (p.schema === 'flux.plan.v2') {
+  if (p.schema === 'flux.plan.v3') {
+    if (
+      !uuid(p.serial?.id) || typeof p.serial.cast !== 'string' || p.serial.cast.length > 600 ||
+      !p.theme.trim() || p.locks.includes('story')
+    ) throw Error('连载需要故事起点，且剧情不能锁定')
+  } else if (p.serial) throw Error('计划版本与连载设定不匹配')
+  if (p.schema !== 'flux.plan.v1') {
     if (
       typeof p.audience !== 'string' || typeof p.captionNotes !== 'string' || p.captionNotes.length > 240 ||
       !Object.hasOwn(audiences, p.audience) ||
@@ -78,16 +86,20 @@ function snapshot({ rev, legacy, ...plan }) {
 }
 
 export function resumeRun(p, r) {
-  if (r.schema === 'flux.run.v3') return
+  if (snapshotRun(r)) return
   r.timeline = timeline(r)
   r.schema = 'flux.run.v3'
   r.config = snapshot(p.legacy ?? p)
+  if (r.config.serial) {
+    delete r.config.serial
+    r.config.schema = 'flux.plan.v2'
+  }
   delete r.config.grant
   if (r.config.schema === 'flux.plan.v2') r.config.audience = 'manual'
 }
 
 export function runPlan(p, r) {
-  const original = r.schema === 'flux.run.v3' ? r.config : p.legacy ?? p
+  const original = snapshotRun(r) ? r.config : p.legacy ?? p
   const { choices, locks, level, theme, caption, voice } = original
   return {
     ...p,
@@ -97,14 +109,15 @@ export function runPlan(p, r) {
     theme,
     caption,
     voice,
-    captionNotes: original.schema === 'flux.plan.v2' ? original.captionNotes : '',
+    serial: original.serial,
+    captionNotes: original.captionNotes ?? '',
   }
 }
 
 export function shareAudience(p, r) {
-  const config = r.schema === 'flux.run.v3' && r.config
+  const config = snapshotRun(r) && r.config
   if (
-    p.schema === 'flux.plan.v2' && config?.schema === 'flux.plan.v2' && p.grant &&
+    p.schema !== 'flux.plan.v1' && config && config.schema !== 'flux.plan.v1' && p.grant &&
     p.grant === config.grant && p.audience === config.audience
   ) return p.audience
 }
@@ -127,7 +140,7 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
     captionNotes: (values.captionNotes ?? '').trim(),
     name: values.name.trim(),
     theme: values.theme.trim(),
-    schema: 'flux.plan.v2',
+    schema: values.serial ? 'flux.plan.v3' : 'flux.plan.v2',
     id: crypto.randomUUID(),
     status: 'active',
     since: now,
@@ -139,8 +152,13 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
       caption: preference(['image', 'both'].includes(values.caption) ? 'captionVision' : 'caption'),
     }),
   }
-  if (audience !== 'manual') plan.grant = current?.audience === audience && current.grant || crypto.randomUUID()
-  else delete plan.grant
+  if (values.serial) {
+    plan.serial = { id: current?.serial?.id ?? crypto.randomUUID(), cast: values.serial.cast.trim() }
+  } else delete plan.serial
+  if (audience !== 'manual') {
+    plan.grant = current?.audience === audience &&
+        !!current.serial === !!plan.serial && current.grant || crypto.randomUUID()
+  } else delete plan.grant
   if (current) {
     plan.id = current.id
     plan.rev = current.rev
@@ -161,7 +179,8 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
 
 export function runKey(r) {
   if (
-    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3'].includes(r?.schema) || !uuid(r.plan) || !uuid(r.id) ||
+    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3', 'flux.run.v4'].includes(r?.schema) || !uuid(r.plan) ||
+    !uuid(r.id) ||
     !date(r.day) ||
     !states.includes(r.state) || typeof r.step !== 'string' || !Object.hasOwn(steps, r.step) ||
     !work(r.source) ||
@@ -173,7 +192,8 @@ export function runKey(r) {
     typeof r.image.sent !== 'boolean' || (r.caption != null && typeof r.caption !== 'string') ||
     (r.work && !work(r.work)) || !Number.isSafeInteger(r.updated)
   ) throw Error('创作记录无法识别')
-  if (r.schema === 'flux.run.v3') {
+  checkSerialRun(r)
+  if (snapshotRun(r)) {
     planKey(r.config)
     if (
       (r.archive !== undefined && (typeof r.archive !== 'string' || !r.archive.startsWith('Pictures/'))) ||
@@ -186,7 +206,7 @@ export function runKey(r) {
         typeof r.publication.entry !== 'string' || !r.publication.entry)
     ) throw Error('无法识别发布回执')
   }
-  if (r.schema !== 'flux.run.v3' && r.publication) throw Error('旧版记录不支持自动发布')
+  if (!snapshotRun(r) && r.publication) throw Error('旧版记录不支持自动发布')
   if (r.schema !== 'flux.run.v1') {
     if (
       !Array.isArray(r.timeline) || r.timeline.some((item) =>
@@ -206,7 +226,7 @@ export function runKey(r) {
 
 export function newRun(p, day, now = Date.now()) {
   return {
-    schema: 'flux.run.v3',
+    schema: p.serial ? 'flux.run.v4' : 'flux.run.v3',
     config: snapshot(p),
     timeline: [],
     id: crypto.randomUUID(),
@@ -239,6 +259,54 @@ export function atLimit(p, runs, day) {
   return runs.filter((r) =>
     r.day.startsWith(day.slice(0, 7)) && (r.work || r.image.sent || r.state === 'queued')
   ).length >= p.limit
+}
+
+export function nextChapterTime(p, runs, day) {
+  for (let offset = 1; offset <= 40; offset++) {
+    const date = new Date(Date.parse(day) + offset * 86400000)
+    const key = date.toISOString().slice(0, 10)
+    if (p.end && key > p.end) break
+    if (!p.days.includes(date.getUTCDay()) || atLimit(p, runs, key)) continue
+    const wall = Date.parse(key + 'T' + p.time + ':00Z')
+    for (const probe of [wall - 86400000, wall + 86400000]) {
+      const local = localTime(p.zone, probe)
+      const utc = probe + wall - Date.parse(local.day + 'T' + local.time + ':00Z')
+      const actual = localTime(p.zone, utc)
+      if (actual.day === key && actual.time === p.time) return utc
+    }
+    let low = date.getTime() / 60000 - 1440
+    let high = low + 4320
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      const local = localTime(p.zone, mid * 60000)
+      if (local.day + local.time < key + p.time) low = mid + 1
+      else high = mid
+    }
+    return low * 60000
+  }
+}
+
+export function canPick(p, r, runs, day) {
+  return p.status === 'active' && (!p.end || p.end >= day) &&
+    lastEpisode(p, runs)?.id === r.id && ['done', 'failed'].includes(r.state) &&
+    !runs.some((later) =>
+      later.day > r.day && later.config?.serial?.id === p.serial.id &&
+      (later.context || later.state === 'queued' || later.state === 'running')
+    ) &&
+    !!nextChapterTime(p, runs, r.day)
+}
+
+export async function pickRoute(store, p, r, value, now = Date.now()) {
+  const live = await store.plan(p)
+  const runs = await store.runs(p)
+  const head = runs.find((row) => row.id === r.id)
+  if (
+    live?.rev.obj_id !== p.rev.obj_id || head?.rev.obj_id !== r.rev.obj_id ||
+    !routes.includes(value) || !canPick(live, head, runs, localTime(live.zone, now).day)
+  ) {
+    throw Error('这一章已更新或下一章已开始，请刷新查看')
+  }
+  return store.save({ ...head, pick: value, updated: now })
 }
 
 export function canRetry(p, r, day) {

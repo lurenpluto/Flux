@@ -64,7 +64,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.4.5',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.5.2',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -211,6 +211,9 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
           globalThis.calls.push(request)
           return new Promise((resolve) => globalThis.finishRequest = resolve)
         }
+        if (method === 'inference.lookup') {
+          return { task_id, state: 'running', usage_status: 'pending' }
+        }
         if (method === 'list_tasks' && request.idempotency_key === globalThis.calls.at(-1).idempotency_key) {
           return { tasks: [{ task_id }] }
         }
@@ -224,8 +227,8 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
               idempotency_key: globalThis.calls.at(-1).idempotency_key,
               progress: {
                 progress: {
-                  status: 'delta',
-                  events: [{ kind: 'delta', value: { type: 'text_delta', text: '雪中的石板路' } }],
+                  status: (globalThis.polls = (globalThis.polls || 0) + 1) <= 2 ? 'same_model_retry' : 'delta',
+                  events: globalThis.polls <= 2 ? [] : [{ kind: 'delta', value: { type: 'text_delta', text: '雪中的石板路' } }],
                 },
               },
             },
@@ -245,6 +248,12 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     assert.equal(await a.p.evaluate(() => globalThis.calls[0].execution_mode), 'stream')
     assert.equal(await a.p.evaluate(() => globalThis.calls[0].logical_model), 'llm.vision')
     await a.click('.ai-trace summary')
+    await a.click('.ai-trace .trace-copy')
+    const trace = await a.p.evaluate(() => navigator.clipboard.readText())
+    assert.equal(trace.match(/AICC 已开始重试/g)?.length, 1)
+    assert.doesNotMatch(trace, /模型处理中/)
+    assert.match(trace, /\d+s 任务 ID · flux-ui-test-task/)
+    assert.match(trace, /正在接收输出/)
     await a.p.screenshot({ path: 'test-results/ai-progress.png' })
     await a.act('minimize')
     await a.p.locator('#aiDock').waitFor()
@@ -257,12 +266,14 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
         status: 'succeeded',
         usage: { input_tokens: 500, output_tokens: 250, total_tokens: 750 },
         route_trace: { final_model: 'demo/vision-final', fallback: {} },
-        message: { content: [{ type: 'text', text: JSON.stringify({ insight: '雪夜的冷暖对比', fields }) }] },
+        message: { content: [{ type: 'text', text: JSON.stringify({ insight: '雪夜的冷暖对比', fields }).slice(0, -1) }] },
       }), start().fields)
     await a.p.locator('#aiDock').filter({ hasText: '结果已就绪' }).waitFor()
     await a.act('reopen')
     assert.match(await a.p.locator('.ai-model').innerText(), /实际模型.*demo\/vision-final/)
     assert.match(await a.p.locator('.ai-meta').innerText(), /750 tokens/)
+    assert.match(await a.p.locator('.ai-state').innerText(), /本地补全/)
+    assert.deepEqual(JSON.parse(await a.p.locator('#reply').inputValue()).fields, start().fields)
     assert.match(await a.p.locator('.ai-output').innerText(), /雪夜的冷暖对比/)
     assert.equal(await a.p.locator('.ai-output dd').count(), 7)
     await a.click('.ai-trace summary')

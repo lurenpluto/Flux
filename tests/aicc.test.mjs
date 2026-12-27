@@ -109,3 +109,33 @@ test('粘贴支持剪贴板的 items 和 files，忽略网页链接和非图片�
   assert.equal(pastedImage({ files: [{ type: 'application/pdf' }, file] }), file)
   assert.equal(pastedImage({ items: [{ kind: 'string', type: 'text/html' }] }), undefined)
 })
+
+test('同一任务结束后忽略滞留的重试状态', () => {
+  const progress = { progress: { status: 'same_model_retry' } }
+  assert.match(taskUpdate({ ...record, phase: 'Running', progress }).phase, /重试/)
+  assert.equal(taskUpdate({ ...record, progress }).phase, '正在接收结果')
+})
+
+test('只在明确支持 JSON Schema 时请求结构化配方，不改变其他任务的协议', async () => {
+  for (const enabled of [true, false]) {
+    const { api, requests } = fixture(() => ({
+      selected_exact_model: 'vision@studio', enabled_capabilities: ['json_schema'],
+      disabled_capabilities: enabled ? [] : ['json_schema'],
+    }), { status: 'succeeded', message })
+    await api.run(fromIdea('屋顶'), 'analyze')
+    const format = requests[0].response_format
+    if (enabled) {
+      assert.equal(format.type, 'json_schema')
+      assert.equal(format.json_schema.strict, true)
+      const schema = format.json_schema.schema
+      assert.deepEqual(schema.required, ['insight', 'fields'])
+      const fields = schema.properties.fields
+      assert.deepEqual(fields.required, Object.keys(start().fields))
+      assert.equal(fields.additionalProperties, false)
+      assert.deepEqual(fields.properties.style.required, ['zh', 'en'])
+    } else assert.equal(format, undefined)
+    await api.run(start(), 'vary')
+    assert.equal(requests[1].response_format, undefined)
+    assert.equal(requests.length, 2)
+  }
+})

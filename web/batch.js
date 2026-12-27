@@ -121,6 +121,7 @@ export async function runFrame(batch, item, { os, db, library, refresh }, report
   const save = () => db.keepRender(batch)
   if (item.done || library.rows.has(item.id)) throw Error('此项已有记录，不会重复生成')
   delete item.error
+  let diagnostic
   await save()
   try {
     const result = await os.paint(batch, item, report, save)
@@ -133,6 +134,8 @@ export async function runFrame(batch, item, { os, db, library, refresh }, report
   } catch (e) {
     item.error = String(e.message || '图片生成失败').slice(0, 240)
     item.failed = !!e.terminal || !item.sent
+    diagnostic = e.diagnostic
   }
   await save()
+  return diagnostic
 }

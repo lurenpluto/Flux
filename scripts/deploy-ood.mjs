@@ -51,9 +51,9 @@ async function run(args) {
   return response.data
 }
 
-export async function authenticate() {
+export async function authenticate({ fluxUser = false } = {}) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
-    throw Error('请在本机交互终端运行 npm run deploy，密码将隐藏输入')
+    throw Error('请在本机交互终端运行 npm run ' + (fluxUser ? 'test:notify' : 'deploy') + '，密码将隐藏输入')
   }
   const { buckyos, VerifyHubClient } = await import('/opt/buckyos/libexec/buckyos-tool/dist/node.mjs')
   const output = new Writable({
@@ -83,7 +83,15 @@ export async function authenticate() {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
       }),
   })
-  const auth = await new VerifyHubClient(rpc).sudoByPassword({
+  const hub = new VerifyHubClient(rpc)
+  if (fluxUser) {
+    const result = await hub.loginByPassword({
+      username: owner, password: hash, login_nonce: nonce, target: { kind: 'app', app_instance_id: instance },
+    })
+    if (!result.session_token || result.user_info?.user_id !== owner) throw Error('Flux 会话不匹配')
+    return { token: result.session_token, owner, zone }
+  }
+  const auth = await hub.sudoByPassword({
     username: owner,
     password: hash,
     login_nonce: nonce,
@@ -185,11 +193,14 @@ export async function probe() {
       ['app.js', 'showPicture'],
       ['dialogs.js', 'decision-title'],
       ['runtime.json', 'scheduler'],
-      ['daily.js', 'flux.run.v3'],
+      ['daily.js', 'flux.run.v4'],
+      ['serial.js', 'chapterInstruction'],
       ['daily-ui.js', 'captionNotes'],
       ['daily-review.js', 'dl-watch'],
       ['daily.css', 'dl-plan'],
       ['aicc.js', 'lookupInference'],
+      ['recipe.js', 'recipeFormat'],
+      ['view.js', 'trace-copy'],
       ['usage.js', 'queryUsage'],
       ['settings.js', 'openSettings'],
       ['paint.js', 'paint-start'],

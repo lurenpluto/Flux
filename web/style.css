@@ -312,6 +312,11 @@ nav button[aria-current] svg {
   border-radius: 10px;
   color: #53534f;
 }
+.ai-trace .trace-copy {
+  display: block;
+  margin-left: auto;
+  font-size: 13px;
+}
 .ai-trace li {
   display: grid;
   grid-template-columns: 3.2em minmax(0,1fr);
@@ -329,6 +334,7 @@ nav button[aria-current] svg {
 }
 .ai-trace .failed {
   color: #a23125;
+  white-space: pre-line;
 }
 .ai-trace .meter,
 .frame-usage,

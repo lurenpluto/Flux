@@ -1,3 +1,4 @@
+import { readVote } from './serial.js'
 import { captionContent } from './caption.js'
 import { publisher, station } from './station.js'
 import { readOutput } from './media.js'
@@ -31,8 +32,20 @@ export function services(os, bucket, user, ndn, ndm, imaging) {
   }
   const ai = aicc(os, APP, user, check)
   const remote = ndn && objectStore(os, bucket, ndn, { app: APP, user, zone }, check, ndm)
+  async function readBallot(r, closeReason) {
+    await check()
+    const rpc = os.getServiceRpcClient('msg-center')
+    const view = await timed(rpc.call('notify.get', { notify_id: r.ballot.id }), 8000)
+    await check()
+    const choice = readVote(view, r, user, zone)
+    if (closeReason && view.source.app_id === APP && ['open','read'].includes(view.status)) {
+      void timed(rpc.call('notify.cancel', { notify_id: r.ballot.id, reason: closeReason }), 8000).catch(() => {})
+    }
+    return choice
+  }
   return {
     user,
+    readVote: readBallot,
     invoke: ai.invoke,
     resume: ai.resume,
     usage: ai.usage,

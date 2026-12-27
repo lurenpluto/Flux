@@ -161,7 +161,7 @@ export function captionWriter({ dialog, chosen, library, os, preference, setting
       return feedback('文案设置已更新，请确认后再生成。')
     }
     progress.hidden = false
-    const trace = callDetails()
+    const trace = callDetails(copy)
     progress.replaceChildren(status, trace.el)
     pending = new AbortController()
     run.disabled = route.disabled = true

@@ -1,15 +1,18 @@
 import { dailyReview, errorTitle, noticeStatus, retryTitle } from './daily-review.js'
-import { ask } from './dialogs.js'
+import { ask, modal } from './dialogs.js'
+import { decisionText, lastEpisode, routeOptions } from './serial.js'
 import { openSettings } from './settings.js'
 import { usageLabel } from './usage.js'
 import {
   atLimit,
   audiences,
+  canPick,
   canRetry,
   createPlan,
   localTime,
   meteredCalls,
   newRun,
+  pickRoute,
   steps,
   weekdays,
 } from './daily.js'
@@ -64,8 +67,13 @@ function editor({ rows, row, store, preference, created, os, current }) {
   } required maxlength="48" placeholder="为新系列起个名字"></label>
     <fieldset><legend>创作方式</legend><div class="dl-pair">
       <label><input type="radio" name="mode" value="free" checked>自由衍生</label>
-      <label><input type="radio" name="mode" value="theme">主题探索</label></div>
+      <label><input type="radio" name="mode" value="theme">主题探索</label>
+      <label><input type="radio" name="mode" value="serial">故事连载</label></div>
       <textarea hidden name="theme" maxlength="240" rows="2" placeholder="例如，让猫与云鲸每天探访一间不同的茶馆"></textarea>
+      <div class="dl-serial-setup" hidden>
+        <label>角色设定（可选）<textarea name="cast" rows="2" maxlength="600" placeholder="Milo 是戴红围巾的橘猫，Luna 是一只蓝眼白猫。留空由 AI 在开篇设定。"></textarea></label>
+        <small>每次一章一幅画，保留角色和剧情记忆。在画室或消息中心决定下一章，没选就由 AI 自由续写。选方向不会提前生图。</small>
+      </div>
     </fieldset>
     <div class="dl-lock"><span>保持不变</span><div id="dl-locks"></div></div>
     <label>变化程度<select name="level">${
@@ -93,7 +101,7 @@ function editor({ rows, row, store, preference, created, os, current }) {
   }</select></label>
       <small id="dl-publish-hint"></small>
     </div>
-    <label class="dl-check"><input type="checkbox" name="notify" checked>创作成功或失败时，通过 BuckyOS 通知我</label>
+    <label class="dl-check"><input type="checkbox" name="notify" checked><span id="dl-notify"></span></label>
     <details class="dl-policy"><summary>模型、策略和 Skill</summary>
       <p>点选步骤调整此计划的模型、策略和 Skill。全局设置和其他计划保持不变。</p><div></div></details>
     <div class="dl-foot"><p id="dl-summary"></p><p class="dl-error" role="alert"></p>
@@ -127,9 +135,22 @@ function editor({ rows, row, store, preference, created, os, current }) {
       ? '请先在 HomeStation 同意发布协议。完成后直接发布原图和第一条 AI 文案，未经人工审核。不会发布到 Zone 动态。'
       : '作品只保存到自己的 OOD，可在创作记录中手动分享。'
     form.querySelector('.dl-publish').classList.toggle('enabled', auto)
-    const theme = el('mode').value === 'theme'
+    const serial = el('mode').value === 'serial'
+    const theme = el('mode').value !== 'free'
     el('theme').hidden = !theme
     el('theme').required = theme
+    el('theme').setAttribute('aria-label', serial ? '故事起点与世界设定' : '探索主题')
+    el('theme').placeholder = serial
+      ? '故事起点与世界设定，例如，两只猫在茶杯里发现一头会吞下星光的云鲸……'
+      : '例如，让猫与云鲸每天探访一间不同的茶馆'
+    form.querySelector('.dl-serial-setup').hidden = !serial
+    const storyLock = form.querySelector('[name=lock][value=story]')
+    if (serial) storyLock.checked = false
+    storyLock.disabled = serial
+    storyLock.parentElement.title = serial ? '连载需要让剧情继续发展' : ''
+    $('#dl-notify').textContent = serial
+      ? '通过 BuckyOS 通知我，并在消息中心选择下一章走向'
+      : '创作成功或失败时，通过 BuckyOS 通知我'
     $('#dl-summary').textContent = '每个创作日最多 1 幅，预计 ' + stagesUsed.length +
       ' 次 AI 调用，可能计费。' + (auto ? '自动发布 · ' + audiences[audience] + '。' : '') +
       (current
@@ -176,7 +197,8 @@ function editor({ rows, row, store, preference, created, os, current }) {
     }
     el('captionNotes').value = current.captionNotes ?? ''
     el('audience').value = current.audience ?? 'manual'
-    el('mode').value = current.theme ? 'theme' : 'free'
+    el('mode').value = current.serial ? 'serial' : current.theme ? 'theme' : 'free'
+    el('cast').value = current.serial?.cast ?? ''
     el('notify').checked = current.notify
     for (const day of el('day')) day.checked = current.days.includes(Number(day.value))
   }
@@ -197,13 +219,15 @@ function editor({ rows, row, store, preference, created, os, current }) {
     error.textContent = ''
     try {
       const data = new FormData(form)
-      const theme = el('mode').value === 'theme' ? el('theme').value.trim() : ''
-      if (!theme && el('mode').value === 'theme') throw Error('请描述探索主题')
+      const mode = el('mode').value
+      const theme = mode === 'free' ? '' : el('theme').value.trim()
+      if (!theme && mode !== 'free') throw Error(mode === 'serial' ? '请写下故事的起点' : '请描述探索主题')
       const p = createPlan(
         selected(),
         {
           name: el('title').value,
           theme,
+          ...(mode === 'serial' ? { serial: { cast: el('cast').value } } : {}),
           level: Number(el('level').value),
           locks: data.getAll('lock'),
           time: el('time').value,
@@ -222,6 +246,14 @@ function editor({ rows, row, store, preference, created, os, current }) {
         current,
       )
       if (!current) p.id = attempt
+      if (
+        current?.serial && !p.serial && !await ask(
+          '停止故事连载？',
+          '切换方式',
+          '已有章节会保留。再次开启连载时会从第一章开始。',
+          { glyph: 'story' },
+        )
+      ) return
       if (!current && !nextDay(p, [])) throw Error('结束日期前没有可执行的创作日，请调整时间或星期')
       if (p.audience !== 'manual' && current?.grant !== p.grant) {
         if (
@@ -240,7 +272,7 @@ function editor({ rows, row, store, preference, created, os, current }) {
       }
       await store.save(p)
       dialog.close()
-      created()
+      created(p)
     } catch (e) {
       error.textContent = e.code === 'precondition_failed'
         ? current ? '另一台设备已修改计划，请关闭后刷新再编辑。' : '该计划已创建，请关闭后刷新'
@@ -289,6 +321,94 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       },
     })
   }
+  const replies = new Map()
+  function closePoll(r, reason) {
+    if (r?.ballot && !r.pick) void os.readVote(r, reason).catch(() => {})
+  }
+  async function showAnswer({ p, runs }, seq) {
+    const r = lastEpisode(p, runs)
+    if (!r?.ballot || r.pick || replies.has(r.id) || !canPick(p, r, runs, today(p))) return
+    const reply = await os.readVote(r).catch(() => null)
+    if (!reply || seq !== sequence || !active) return
+    replies.set(r.id, reply)
+    const section = host.querySelector('#run-' + r.image.id + ' .dl-chapter')
+    if (section) section.outerHTML = chapter(r, p)
+  }
+  function chapter(r, p) {
+    if (!r.work || !r.episode) return ''
+    const e = r.episode
+    const runs = cards.find((c) => c.p.id === p.id).runs
+    const selected = r.pick || replies.get(r.id)
+    const choose = canPick(p, r, runs, today(p))
+    const deadline = choose && !selected && r.ballot && localTime(p.zone, r.ballot.until)
+    const tip = r.pick
+      ? '下次创作前可改选，以画室的选择为准。'
+      : selected
+      ? '可在画室改选，以下次创作开始时的选择为准。'
+      : deadline && r.ballot.until > Date.now()
+      ? '消息中心可选至 ' + deadline.day.slice(5) + ' ' + deadline.time + '（' + p.zone +
+        '）。未选时 AI 将自由续写。'
+      : '下次创作前未选，AI 将自由续写。'
+    return `<section class="dl-chapter">
+      <h3>第 ${e.number} 章 · ${esc(e.title)}</h3>
+      ${e.number > 1 ? '<small>' + esc(decisionText(r.context)) + '</small>' : ''}
+      <p>${esc(e.body)}</p>
+      ${
+      choose
+        ? `<div class="dl-routes">
+        <strong>${
+          selected ? '下一章已选 · ' + (r.pick ? '画室' : '消息中心') : '下一章，故事往哪里走？'
+        }</strong>
+        ${
+          routeOptions(e).map(({ value, label }, i) =>
+            `<button data-do="pick" data-route="${value}" aria-pressed="${value === selected}"><span>${
+              ['A', 'B', icon('spark')][i]
+            }</span>${esc(label)}${value === selected ? icon('check') : ''}</button>`
+          ).join('')
+        }
+        <small>${esc(tip)}</small>
+      </div>`
+        : ''
+    }
+    </section>`
+  }
+  function readChapters(p, runs) {
+    const chapters = runs.filter((r) => r.episode && r.work).reverse()
+    let index = chapters.length - 1
+    function page() {
+      const r = chapters[index], e = r.episode
+      const row = find(r.image.id)
+      modal(
+        p.name,
+        `<div class="dl-reader">
+        ${
+          row?.cover && !row.deleted && row.rev?.obj_id === r.work
+            ? '<img src="' + esc(row.cover) + '" alt="本章插画">'
+            : ''
+        }
+        <div class="line"><span>${r.day}</span><span>${index + 1} / ${chapters.length}</span></div>
+        <h3>第 ${e.number} 章 · ${esc(e.title)}</h3>
+        <p>${esc(e.body)}</p>
+        <small>${esc(decisionText(r.context))}</small>
+        <details><summary>角色与剧情记忆</summary>
+        <strong>固定角色</strong><p>${esc(e.cast)}</p><strong>故事进展</strong><p>${esc(e.memory)}</p></details>
+        <div class="line">
+          <button class="btn small" data-prev ${index ? '' : 'disabled'}>上一章</button>
+          <button class="btn small" data-next ${index === chapters.length - 1 ? 'disabled' : ''}>下一章</button>
+        </div>
+      </div>`,
+      )
+      $('#body [data-prev]').onclick = () => {
+        index--
+        page()
+      }
+      $('#body [data-next]').onclick = () => {
+        index++
+        page()
+      }
+    }
+    page()
+  }
   function runCard(r, p, featured = false) {
     const row = find(r.image.id)
     const canOpen = r.work && row?.picture && !row.deleted && row.rev?.obj_id === r.work
@@ -320,13 +440,21 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       r.publication ? `<span class="dl-shared">已发至 HomeStation · ${audiences[r.config.audience]}</span>` : ''
     }
       ${r.publishSkipped ? '<span class="sub">发布授权已更改，未继续发布</span>' : ''}
-      ${r.caption ? `<p class="dl-caption">${esc(r.caption)}</p>` : ''}
+      ${chapter(r, p)}
+      ${
+      r.caption && r.episode
+        ? '<details data-log="caption-' + r.id + '"><summary>分享文案</summary><p class="dl-caption">' +
+          esc(r.caption) + '</p></details>'
+        : r.caption
+        ? `<p class="dl-caption">${esc(r.caption)}</p>`
+        : ''
+    }
       ${r.error ? `<p class="dl-error">${esc(errorTitle(r))}</p>` : ''}
       ${r.archiveError ? '<p class="sub">保存时未能更新图片目录，可在「我的系列」中整理作品目录。</p>' : ''}
       ${r.work && !canOpen ? '<p class="sub">作品尚未同步或已移除</p>' : ''}
-      <div class="dl-ops">${canOpen ? action('share', r.publication ? '再次分享' : '分享', 'share') : ''}${
-      r.caption ? action('copy', '复制文案', 'copy') : ''
-    }
+      <div class="dl-ops">${featured && r.episode ? action('chapters', '翻阅连载', 'story') : ''}${
+      canOpen ? action('share', r.publication ? '再次分享' : '分享', 'share') : ''
+    }${r.caption ? action('copy', '复制文案', 'copy') : ''}
       ${hasOutput ? action('outputs', '中间结果', 'type') : ''}
       ${retry ? action('retry', retryTitle(r), 'roll', 'primary') : ''}</div>
       <button class="dl-detail-link" data-do="trace">${icon('history')}执行详情${
@@ -342,7 +470,8 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     const outstanding = runs.some((r) => ['queued', 'running'].includes(r.state))
     const next = active && !ended ? nextDay(p, runs) : ''
     const past = runs.filter((r) => r !== current || !r.work)
-    const last = past[0] && past[0].state !== 'done' ? past.shift() : null
+    const latest = lastEpisode(p, runs)
+    const last = past[0] && (past[0].state !== 'done' || past[0] === latest) ? past.shift() : null
     const sourceRow = find(p.source)
     const cover = sourceRow?.rev?.obj_id === p.work ? sourceRow.cover || source(sourceRow.recipe) : ''
     const canRun = active && !ended && !current && !outstanding && !atLimit(p, runs, day)
@@ -364,7 +493,8 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     }
       ${p.reason ? `<p class="dl-error">${esc(p.reason)}</p>` : ''}
       <div class="dl-ops">
-        ${canRun ? action('now', '立即创作', 'spark', 'ink') : ''}
+        ${canRun ? action('now', p.serial ? '立即创作一章' : '立即创作', 'spark', 'ink') : ''}
+        ${runs.some((x) => x.episode && x.work) ? action('chapters', '翻阅连载', 'story') : ''}
         ${p.status !== 'ended' ? action('edit', '编辑计划', 'edit') : ''}
         ${!ended ? action('toggle', active ? '暂停' : '恢复') : ''}
         ${!ended ? action('end', '结束') : ''}
@@ -374,13 +504,16 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         ${next ? `<span class="sub">下次 · ${next}</span>` : ''}
       </div>
       </div><details data-log="${p.id}"><summary>${
-      esc(p.theme ? '主题探索 · ' + p.theme : '自由衍生')
+      esc(p.serial ? '故事连载 · ' + p.theme : p.theme ? '主题探索 · ' + p.theme : '自由衍生')
     } · 计划详情</summary>
         <p>${levels[p.level]} · ${
       p.locks.length ? '锁定' + p.locks.map((k) => dimensions[k]).join('、') : '无锁定项'
     } · 每月上限 ${p.limit} 张 · ${p.end ? '至 ' + p.end : '长期'} · ${
-      p.notify ? '成功或失败时通知' : '静默保存'
+      p.notify ? p.serial ? '互动通知' : '成功或失败时通知' : '静默保存'
     }</p>
+        ${
+      p.serial ? '<p>角色 · ' + esc(p.serial.cast || latest?.episode.cast || 'AI 将在开篇设定') + '</p>' : ''
+    }
         <p>衍生 · ${esc(describe(p.choices.vary))}</p><p>生图 · ${esc(describe(p.choices.paint))}</p>
         ${
       p.caption === 'off'
@@ -462,9 +595,10 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
   function draw(runtime) {
     const open = new Set([...host.querySelectorAll('details[open]')].map((n) => n.dataset.log))
     const ready = records().length > 0
-    const completed = cards.flatMap(({ p, runs }) =>
-      runs.filter((r) => r.day === today(p) && r.work).map((r) => runCard(r, p, true))
-    )
+    const completed = cards.flatMap(({ p, runs }) => {
+      const r = runs.find((r) => r.day === today(p) && r.work)
+      return r ? [{ p, r }] : []
+    }).sort((a, b) => Number(!!b.r.episode) - Number(!!a.r.episode)).map(({ p, r }) => runCard(r, p, true))
     const noService = !store || runtime === 'unavailable'
     host.innerHTML = `<div class="line lib-head"><h1>持续创作</h1><div class="group">
       ${store ? action('refresh', '刷新', 'roll') : ''}${
@@ -483,7 +617,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
           <div><span class="dl-symbol">${icon('loop')}</span><h2>每天，等一幅新画</h2>
             <p>${
           store
-            ? '选定一份配方，保留喜欢的画风和角色。Flux 会在 OOD 上按时创作，用一段文案记录今天的故事。'
+            ? '让 OOD 按时创作一幅新画，或连载一个故事，由你决定下一章。'
             : '登录 BuckyOS 后，选择已同步的图片配方。即使关闭页面，OOD 也能按时创作并通知你。'
         }</p>
             ${
@@ -530,7 +664,10 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
           { p, runs },
         ) => [p.rev.obj_id, ...runs.flatMap((r) => [r.rev.obj_id, find(r.image.id)?.rev?.obj_id])]),
       ].join('/')
-      if (force || key !== revision) draw(runtime)
+      if (force || key !== revision) {
+        draw(runtime)
+        for (const card of cards) void showAnswer(card, seq)
+      }
       revision = key
     } catch (e) {
       if (seq !== sequence || !active) return
@@ -551,6 +688,13 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     }
     const { p, runs } = cards.find((c) => c.p.id === b.closest('[data-plan]').dataset.plan)
     const r = runs.find((item) => item.id === b.closest('[data-run]')?.dataset.run)
+    if (name === 'chapters') return readChapters(p, runs)
+    if (name === 'pick') {
+      await pickRoute(store, p, r, b.dataset.route)
+      closePoll(r, '已在 Flux 选择下一章')
+      toast('已选定下一章走向，下次创作时生效')
+      return refresh(true)
+    }
     if (name === 'edit') {
       const row = await store.source(p)
       return editor({
@@ -560,7 +704,8 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         preference,
         os,
         current: p,
-        created: () => {
+        created: (updated) => {
+          if (!updated.serial) closePoll(lastEpisode(p, runs), '已停止连载')
           toast('计划已保存，保留原有记录')
           void refresh(true)
         },
@@ -581,6 +726,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         )
       ) return
       await store.save({ ...p, status: 'ended', reason: '' })
+      closePoll(lastEpisode(p, runs), '创作计划已结束')
     }
     if (name === 'toggle') {
       const pause = p.status === 'active'

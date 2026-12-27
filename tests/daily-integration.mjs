@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { start } from '../web/recipe.js'
-import { createPlan, localTime } from '../web/daily.js'
+import { createPlan, localTime, newRun } from '../web/daily.js'
 import { initial } from '../web/preferences.js'
 
 async function withWorker(endpoint, token, appSession, assertion, run, behavior = 'ok') {
@@ -60,9 +60,17 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.4.5')
+        assert.equal(info.version, '0.5.2')
         for (
-          const path of ['/', '/app.js', '/sdk/browser.mjs', '/daily-ui.js', '/daily-review.js', '/daily.css']
+          const path of [
+            '/',
+            '/app.js',
+            '/sdk/browser.mjs',
+            '/daily-ui.js',
+            '/daily-review.js',
+            '/serial.js',
+            '/daily.css',
+          ]
         ) {
           assert.equal((await fetch(addr + path)).status, 200, path)
         }
@@ -118,7 +126,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.4.5 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.5.2 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const originalPlan = createPlan(
@@ -518,4 +526,135 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     assert.match(log, /vary,paint,caption,register,publish,notify/)
     console.log('PASS packaged Deno publisher · caption notes, original file, visibility and notice')
   }, 'publish')
+  const cast = 'Milo 是戴红围巾的橘猫，Luna 是一只蓝眼白猫。'
+  const serial = await store.save(createPlan(
+    row,
+    {
+      ...originalPlan,
+      name: '云鲸茶馆',
+      theme: '两只猫和一头找不到回家路的云鲸，在月光下冒险。',
+      serial: { cast },
+      caption: 'off',
+    },
+    initial,
+    Date.now() - 86400000,
+  ))
+  const prior = newRun(serial, localTime(serial.zone, Date.now() - 86400000).day, Date.now() - 86400000)
+  await store.save({
+    ...prior,
+    state: 'done',
+    step: 'done',
+    work: r.work,
+    fields: r.fields,
+    delivery: 'sent',
+    context: { number: 1, via: 'opening', cast, previous: '', direction: '' },
+    episode: {
+      number: 1,
+      title: '云鲸的委托',
+      body: '一头云鲸从茶杯里钻了出来。',
+      cast,
+      memory: '云鲸丢了星图',
+      options: ['看看茶杯底', '深入蓝色月亮'],
+    },
+    ballot: { id: 'prev-' + prior.image.id, until: Date.now() },
+  })
+  let story
+  await withWorker(endpoint, token, appSession, assertion, async (log) => {
+    ;[story] = await store.runs(serial)
+    assert.equal(story.state, 'done', story.error)
+    assert.equal(story.episode.number, 2)
+    assert.equal(story.episode.cast, cast)
+    assert.equal(story.context.via, 'message')
+    assert.equal(story.ballot.id, 'fixture')
+    assert.match(log, /answer,vary,paint,input/)
+    console.log('PASS packaged serial · message answer, chapter memory, OOD and next input')
+  }, 'serial')
+  await syncUI(endpoint, token, api.scope, null, appSession, async (device, origin) => {
+    const b = await device(390)
+    const a = await device(1180)
+    await a.p.addInitScript((image) => {
+      globalThis.agentRpc = async (service, method, params) => {
+        if (service !== 'msg-center' || method !== 'notify.get' || params.notify_id !== 'fixture') {
+          throw Error('unexpected query')
+        }
+        return {
+          notify_id: 'fixture',
+          kind: 'input',
+          to_user: 'alice',
+          status: 'answered',
+          source: { link: 'https://flux.flux.test/?daily=' + image },
+          result: { action: 'answer', values: { option: 'a' }, submitted_at: Date.now() },
+        }
+      }
+    }, story.image.id)
+    await b.p.addInitScript((image) => {
+      globalThis.agentRpc = async (service, method, params) => {
+        if (service !== 'msg-center' || params.notify_id !== 'fixture') throw Error('unexpected query')
+        if (method === 'notify.cancel') {
+          globalThis.closedChoice = params.notify_id
+          return {}
+        }
+        if (method !== 'notify.get') throw Error('unexpected method')
+        return {
+          notify_id: 'fixture',
+          kind: 'input',
+          to_user: 'alice',
+          status: 'open',
+          source: { app_id: 'flux.lurenpluto.bns.did', link: 'https://flux.flux.test/?daily=' + image },
+        }
+      }
+    }, story.image.id)
+    await a.p.goto(origin + '/?daily=' + story.image.id)
+    await a.status('已同步')
+    await a.click('[data-do=refresh]')
+    const remoteChapter = a.p.locator('#run-' + story.image.id + ' .dl-chapter')
+    await remoteChapter.locator('[data-route=a][aria-pressed=true]').waitFor()
+    assert.match(await remoteChapter.innerText(), /下一章已选 · 消息中心/)
+    assert(await a.fit())
+    await a.status('已同步')
+    const feature = a.p.locator('#run-' + story.image.id)
+    await feature.locator('[data-open] img').evaluate((image) => image.decode())
+    assert((await feature.boundingBox()).width > 900)
+    await feature.screenshot({ path: 'test-results/serial-desktop.png' })
+    await feature.locator('[data-do=chapters]').click()
+    await a.p.locator('.dl-reader').waitFor()
+    await a.p.keyboard.press('Escape')
+    await b.p.goto(origin + '/?daily=' + story.image.id)
+    await b.status('已同步')
+    await b.click('[data-do=refresh]')
+    const chapter = b.p.locator('#run-' + story.image.id + ' .dl-chapter')
+    await chapter.waitFor()
+    assert.match(await chapter.innerText(), /第 2 章 · 月亮深处的茶馆/)
+    assert(await b.fit())
+    await chapter.locator('[data-route=b]').click()
+    await chapter.locator('[data-route=b][aria-pressed=true]').waitFor()
+    assert.equal((await store.runs(serial))[0].pick, 'b')
+    await b.p.waitForFunction(() => globalThis.closedChoice === 'fixture')
+    await a.click('[data-do=refresh]')
+    await remoteChapter.locator('[data-route=b][aria-pressed=true]').waitFor()
+    assert.match(await remoteChapter.innerText(), /下一章已选 · 画室/)
+    await chapter.scrollIntoViewIfNeeded()
+    await b.p.screenshot({ path: 'test-results/serial-mobile.png' })
+    const plan = '.dl-plan[data-plan="' + serial.id + '"] '
+    await b.click(plan + '[data-do=chapters]')
+    await b.click('.dl-reader summary')
+    assert((await b.p.locator('.dl-reader').innerText()).includes(cast))
+    await b.p.screenshot({ path: 'test-results/serial-reader.png' })
+    await b.click('.dl-reader [data-prev]')
+    assert.match(await b.p.locator('.dl-reader').innerText(), /云鲸的委托/)
+    await b.click('.dl-reader [data-next]')
+    await b.p.keyboard.press('Escape')
+    await b.click(plan + '[data-do=edit]')
+    const form = '#daily-form '
+    assert(await b.p.locator(form + '[value=serial]').isChecked())
+    assert.equal(await b.p.locator(form + '[name=cast]').inputValue(), cast)
+    await b.p.screenshot({ path: 'test-results/serial-edit.png' })
+    await b.p.locator(form + '[name=cast]').fill('两只戴红围巾的小猫')
+    await b.click(form + '[type=submit]')
+    await b.p.locator('#daily-edit').waitFor({ state: 'hidden' })
+    const edited = await store.plan(serial)
+    assert.deepEqual(edited.serial, { id: serial.serial.id, cast: '两只戴红围巾的小猫' })
+    assert(await b.fit())
+    console.log('PASS desktop and mobile serial · read, choose, close poll, sync, previous/next, edit cast')
+  })
 }

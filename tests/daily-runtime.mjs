@@ -47,9 +47,29 @@ globalThis.fetch = async (url, init) => {
       c.type === 'text' && c.text.includes('HomeStation 图片动态写 3 条')
     )
     calls.push(caption ? 'caption' : 'vary')
-    const output = caption
-      ? { captions: ['晚风从灯芯上走过。', '沿着小路散步。', '安静的夜晚。'] }
-      : { fields: start().fields, insight: '星夜' }
+    const serial = mode === 'serial'
+    if (
+      serial &&
+      !params.messages[0].content.some((part) =>
+        part.text?.includes('深入蓝色月亮') && part.text.includes('云鲸丢了星图')
+      )
+    ) throw Error('missed choice')
+    const output = caption ? { captions: ['晚风从灯芯上走过。', '沿着小路散步。', '安静的夜晚。'] } : {
+      fields: start().fields,
+      insight: '星夜',
+      ...(serial
+        ? {
+          episode: {
+            title: '月亮深处的茶馆',
+            body:
+              '两只猫跟着云鲸，潜入蓝色月亮。失落的星图正安静地铺在茶几上，边缘还沾着温热的茶香。风铃忽然响了，门外却没有人。',
+            cast: '猫',
+            memory: '找到云鲸的星图，门外有位看不见的访客。',
+            options: ['推开门，邀请访客一起喝茶', '收好星图，坐上返航的云鲸'],
+          },
+        }
+        : {}),
+    }
     result = {
       ...base,
       task_id: caption ? 't-daily-caption' : 't-daily-text',
@@ -91,6 +111,19 @@ globalThis.fetch = async (url, init) => {
         task_id: 't-daily-image',
         images: [image],
       }
+  } else if (
+    mode === 'serial' && method === 'notify.get' && pathname === '/kapi/msg-center' &&
+    params.notify_id.startsWith('prev-')
+  ) {
+    calls.push('answer')
+    result = {
+      notify_id: params.notify_id,
+      kind: 'input',
+      to_user: 'alice',
+      status: 'answered',
+      source: { link: 'https://flux.test.example/?daily=' + params.notify_id.slice(5) },
+      result: { action: 'answer', values: { option: 'b' }, submitted_at: Date.now() - 3600000 },
+    }
   } else if (mode === 'publish' && pathname === '/kapi/homestation') {
     if (method === 'portal.home') result = { viewer: { user: 'alice', terms: { version: 1 } } }
     else if (method === 'object.register') {
@@ -121,7 +154,15 @@ globalThis.fetch = async (url, init) => {
     method === 'notify.send' && params.to_user === 'alice' && params.idempotency_key.startsWith('flux-') &&
     params.source.link.startsWith('https://flux.test.example/?daily=')
   ) {
-    if (mode === 'timeout') {
+    if (mode === 'serial') {
+      const control = params.prompt.controls?.[0]
+      if (
+        params.kind !== 'input' || !params.prompt.title.includes('第 2 章') ||
+        !params.prompt.message.includes('星图') || control?.id !== 'option' || control.kind !== 'choice' ||
+        control.options.map((o) => o.value).join(',') !== 'a,b,auto' || !(params.expires_at_ms > Date.now())
+      ) throw Error('wrong interactive notice')
+      calls.push('input')
+    } else if (mode === 'timeout') {
       if (
         !params.idempotency_key.includes('-failure-') || !params.prompt.message.includes('生成图片失败') ||
         JSON.stringify(params).includes('600s')
@@ -131,7 +172,7 @@ globalThis.fetch = async (url, init) => {
       if (params.idempotency_key.includes('-failure-')) throw Error('wrong success notice')
       calls.push('notify')
     }
-    result = { notify_id: 'fixture' }
+    result = { notify_id: 'fixture', kind: params.kind }
   } else throw Error('unexpected method ' + method)
   console.log('fixture', calls.join(','))
   return Response.json({ sys: [req.sys[0]], result })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
-import { aicc } from '../web/aicc.js'
+import { aicc, diagnosticText, modelTimeout } from '../web/aicc.js'
 import { artwork, frameNotes, paintStage, plan, prepareFrame, restoreBatch, runFrame } from '../web/batch.js'
 import { asImage, checkSize, maxBytes, readOutput, receipts } from '../web/media.js'
 import { validate } from '../web/objects.js'
@@ -119,6 +119,64 @@ const task = {
   outcome: 'Succeeded',
   result: { result: { output: { value: done } } },
 }
+test('图生图超时返回脱敏诊断，旧进度只保存错误码，不自动重发', async () => {
+  const batch = plan({ ...start(), ref: true }, options())
+  const item = batch.items[0]
+  const saved = []
+  let calls = 0
+  const paint = service({
+    routeResolve: () => ({ selected_exact_model: 'remix@studio' }),
+    imageToImage: () => {
+      calls++
+      return {
+        status: 'failed', task_id: 'task', route_trace: { final_model: 'remix@studio' },
+        error: {
+          code: 'provider_error', message: 'HTTP request timed out after 600s https://private.invalid/secret',
+          retriable: true, details: { request_id: 'aicc-test', http_status: null, prompt: 'secret' },
+        },
+      }
+    },
+  })
+  const info = await runFrame(batch, item, {
+    os: { paint: () => paint(item, initial(), image) },
+    db: { keepRender: (value) => saved.push(structuredClone(value)) },
+    library: { rows: new Map() },
+  }, () => {})
+  assert.equal(calls, 1)
+  assert.equal(item.failed, true)
+  assert.equal(item.taskId, 'task')
+  assert.equal(item.actual, 'remix@studio')
+  assert.equal(modelTimeout(info), true)
+  assert.match(diagnosticText(info), /服务标记为可重试 · 请求 ID aicc-test/)
+  assert.doesNotMatch(diagnosticText(info), /private|secret/)
+  assert.doesNotMatch(JSON.stringify(saved), /aicc-test|private|secret|600s/)
+  assert.match(restoreBatch(saved.at(-1)).items[0].error, /provider_error/)
+})
+
+test('任务中心补查按账号和任务 ID 隔离，耗时只取有效时间戳，重试须有明确记录', async () => {
+  const error = {
+    code: 'provider_error', message: 'HTTP request timed out after 600s',
+    detail: { retriable: true, details: { request_id: 'r-test' } },
+  }
+  let record = { ...task, error, outcome: 'Failed', created_at: 10000, completed_at: 106193,
+    progress: { progress: { status: 'same_model_retry' } } }
+  const api = aicc({ getTaskManagerClient: () => ({ getTask: () => record }) }, 'flux', 'alice', () => {})
+  const read = () => api.failureDetails('task')
+  const info = await read()
+  assert.equal(info.elapsedMs, 96193)
+  assert.equal(info.retried, true)
+  assert.equal(info.requestId, 'r-test')
+  record = { ...record, completed_at: 9000, progress: null }
+  assert.equal((await read()).elapsedMs, undefined)
+  assert.equal((await read()).retried, undefined)
+  record = { ...record, phase: 'Running' }
+  assert.equal(await read(), undefined)
+  record = { ...record, phase: 'Terminal', task_id: 'other' }
+  await assert.rejects(read(), /不匹配/)
+  record = { ...record, task_id: 'task', creator: { ...task.creator, user_id: 'eve' } }
+  await assert.rejects(read(), /不匹配/)
+})
+
 test('请求中断后只按当前用户、应用、幂等键取回，禁止读错任务或自动重发', async () => {
   const [item] = plan(start(), options()).items
   let calls = 0, available = false
