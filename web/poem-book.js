@@ -1,15 +1,16 @@
 import { copy } from './dialogs.js'
 import { icon } from './icons.js'
 import { imageData } from './platform.js'
-import { candidateLimit, dailyPoem, findPoems, groups, poems, readPicks, shortlist, suggestBrief, suggestFormat } from './poems.js'
+import { candidateLimit, dailyChoice, findPoems, groups, poems, readPicks, shortlist, suggestBrief, suggestFormat } from './poems.js'
 import { describe, withSkill } from './preferences.js'
 import { usageLabel } from './usage.js'
 import { $, callDetails, esc, pressed } from './view.js'
 
 export function openBook({ os, settings, preference, photo, choose }) {
   const box = $('#poem-book')
-  const themes = ['春日', '夏日', '秋日', '冬雪', '山水', '月夜', '烟雨', '花鸟', '江南', '田园', '怀远', '送别', '边塞']
-  const today = dailyPoem()
+  const themes = ['节气', '节日', '春日', '夏日', '秋日', '冬雪', '山水', '月夜', '烟雨', '花鸟', '江南', '田园', '怀远', '送别', '边塞']
+  const { poem: today, label } = dailyChoice()
+  const todayTitle = label ? '今日一诗 · ' + label : '今日一诗'
   box.innerHTML = `
     <div class="line book-head">
       <h2 id="book-title">诗词库</h2>
@@ -26,7 +27,7 @@ export function openBook({ os, settings, preference, photo, choose }) {
             <option value="">全部诗词</option>
             ${groups.map(([name, count]) => `<option value="${name}">${name} · ${count}</option>`).join('')}
           </select>
-          <input type="search" id="book-search" aria-label="搜索诗词" placeholder="诗题、作者、诗句或意象" maxlength="100">
+          <input type="search" id="book-search" aria-label="搜索诗词" placeholder="诗题、作者、诗句或节令" maxlength="100">
           <small id="book-scope" hidden>在所选分类中推荐</small>
         </div>
         <div id="book-filter">
@@ -77,7 +78,7 @@ export function openBook({ os, settings, preference, photo, choose }) {
     pressed(list.querySelector('[data-poem="' + p.id + '"]'), true)
     copyPoem.innerHTML = icon('copy') + '复制'
     page.innerHTML = `
-      <span>${p.reason ? '为你推荐' : p === today ? '今日一诗' : p.tags.join(' · ')}</span>
+      <span>${p.reason ? '为你推荐' : p === today ? todayTitle : p.tags.join(' · ')}</span>
       <h3>${p.title}</h3><small>${p.author}</small>
       <p>${p.text}</p>
       ${p.reason ? '<div class="book-note">' + icon('spark') + esc(p.reason) + '</div>' : ''}`

@@ -27,8 +27,9 @@ export const steps = {
   done: '已完成',
 }
 export const audiences = { manual: '手动分享', friends: '好友可见', followers: '关注者可见', public: '公开' }
-const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2', 'flux.plan.v3', 'flux.plan.v4'].includes(p?.schema)
-const snapshotRun = (r) => ['flux.run.v3', 'flux.run.v4', 'flux.run.v5'].includes(r.schema)
+const isPlan = (p) => ['flux.plan.v1', 'flux.plan.v2', 'flux.plan.v3', 'flux.plan.v4', 'flux.plan.v5'].includes(p?.schema)
+const poetryPlan = (p) => p.schema === 'flux.plan.v4' || p.schema === 'flux.plan.v5'
+const snapshotRun = (r) => ['flux.run.v3', 'flux.run.v4', 'flux.run.v5', 'flux.run.v6'].includes(r.schema)
 export const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 
 export function localTime(zone, now = Date.now()) {
@@ -47,7 +48,7 @@ export function localTime(zone, now = Date.now()) {
 
 export function planKey(p) {
   if (
-    !isPlan(p) || !uuid(p.id) || !(p.schema === 'flux.plan.v4' ? isScene(p.source) : uuid(p.source)) || !work(p.work) ||
+    !isPlan(p) || !uuid(p.id) || !(poetryPlan(p) ? isScene(p.source) : uuid(p.source)) || !work(p.work) ||
     typeof p.name !== 'string' || !p.name.trim() || p.name.length > 48 ||
     typeof p.theme !== 'string' || p.theme.length > 240 ||
     !Number.isSafeInteger(p.since) || p.since <= 0 || !Number.isInteger(p.level) || !levels[p.level] ||
@@ -62,7 +63,7 @@ export function planKey(p) {
   ) {
     throw Error('创作计划无效，请检查配方、时间和每月上限')
   }
-  if (p.schema === 'flux.plan.v4') checkPoetry(p)
+  if (poetryPlan(p)) checkPoetry(p)
   else if (p.poetry) throw Error('计划版本与诗画设置不匹配')
   if (p.schema === 'flux.plan.v3') {
     if (
@@ -133,7 +134,8 @@ export function shareAudience(p, r) {
 
 function samePoetry(a, b) {
   const sorted = (_, v) => v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v
-  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted)
+  const settings = (v) => JSON.stringify({ seasonal: true, ...v }, sorted)
+  return settings(a) === settings(b)
 }
 
 export function createPlan(row, values, preference, now = Date.now(), current) {
@@ -157,7 +159,7 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
     captionNotes: (values.captionNotes ?? '').trim(),
     name: values.name.trim(),
     theme: values.theme.trim(),
-    schema: poetry ? 'flux.plan.v4' : values.serial ? 'flux.plan.v3' : 'flux.plan.v2',
+    schema: poetry ? 'flux.plan.v5' : values.serial ? 'flux.plan.v3' : 'flux.plan.v2',
     id: crypto.randomUUID(),
     status: 'active',
     since: now,
@@ -171,7 +173,7 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
     }),
   }
   if (poetry) {
-    plan.poetry = { ...poetry, scene: row.name, reference: !!row.photo }
+    plan.poetry = { seasonal: true, ...poetry, scene: row.name, reference: !!row.photo }
     plan.level = row.template.level
     plan.locks = ['story', ...sceneFields.filter((k) => row.template.rules[k].mode !== 'free')]
     plan.voice = Object.keys(voices)[0]
@@ -208,7 +210,7 @@ export function createPlan(row, values, preference, now = Date.now(), current) {
 
 export function runKey(r) {
   if (
-    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3', 'flux.run.v4', 'flux.run.v5'].includes(r?.schema) || !uuid(r.plan) ||
+    !['flux.run.v1', 'flux.run.v2', 'flux.run.v3', 'flux.run.v4', 'flux.run.v5', 'flux.run.v6'].includes(r?.schema) || !uuid(r.plan) ||
     !uuid(r.id) ||
     !date(r.day) ||
     !states.includes(r.state) || typeof r.step !== 'string' || !Object.hasOwn(steps, r.step) ||
@@ -251,12 +253,12 @@ export function runKey(r) {
       throw Error('无法识别生图方式')
     }
   }
-  return (r.schema === 'flux.run.v5' ? 'daily/poetry/runs/' : 'daily/runs/') + r.plan + '/' + r.day
+  return (r.config?.poetry ? 'daily/poetry/runs/' : 'daily/runs/') + r.plan + '/' + r.day
 }
 
 export function newRun(p, day, now = Date.now()) {
   return {
-    schema: p.poetry ? 'flux.run.v5' : p.serial ? 'flux.run.v4' : 'flux.run.v3',
+    schema: p.poetry ? (p.schema === 'flux.plan.v5' ? 'flux.run.v6' : 'flux.run.v5') : p.serial ? 'flux.run.v4' : 'flux.run.v3',
     ...(p.poetry ? { pickKey: crypto.randomUUID(), ...(p.poetry.card ? { card: { id: crypto.randomUUID() } } : {}) } : {}),
     config: snapshot(p),
     timeline: [],

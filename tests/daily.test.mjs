@@ -25,7 +25,7 @@ import { aicc, modelError } from '../web/aicc.js'
 import { readFile } from 'node:fs/promises'
 import { cardSize, drawLetters, typeset } from '../web/card.js'
 import { checkLettering, fullPoem, poemCard, selectionTask } from '../web/daily-poem.js'
-import { poems } from '../web/poems.js'
+import { poems, rotation } from '../web/poems.js'
 import { defaultPoetry } from '../web/scenes.js'
 import { outputs } from '../web/daily-review.js'
 import { notice, worker } from '../service/runner.js'
@@ -671,9 +671,9 @@ test('按日期选诗，每首只画一次，再轮换。重启保留当天的�
   const f = fixture({ poetry: dailyPoetry(), limit: 1 })
   let day = '2026-09-01'
   const runs = []
-  for (let i = 0; i < poems.length + 1; i++) {
+  for (let i = 0; i < rotation.length + 1; i++) {
     const poem = selectionTask(f.p, day, runs).read()
-    assert(!runs.slice(0, poems.length - 1).some((old) => old.poem.id === poem.id))
+    assert(!runs.slice(0, rotation.length - 1).some((old) => old.poem.id === poem.id))
     runs.unshift({ day, poem, work: origin })
     day = new Date(Date.parse(day) + 3 * 86400000).toISOString().slice(0, 10)
   }
@@ -682,14 +682,55 @@ test('按日期选诗，每首只画一次，再轮换。重启保留当天的�
   await f.tick(1)
   const [r] = await f.daily.runs()
   assert.equal(r.state, 'done', r.error)
-  assert.equal(r.schema, 'flux.run.v5')
-  assert.equal(r.config.schema, 'flux.plan.v4')
+  assert.equal(r.schema, 'flux.run.v6')
+  assert.equal(r.config.schema, 'flux.plan.v5')
   assert.deepEqual(f.calls.map((c) => c.stage), ['idea', 'image', 'notify'])
   assert.equal(r.fields.story.zh, r.poem.text)
   assert.equal(r.fields.style.zh, f.row.template.rules.style.text)
   assert(f.calls.at(-1).payload.prompt.message.includes(fullPoem(r.poem)))
   assert.throws(() => runKey({ ...r, caption: '不要改写原诗' }), /不符/)
   assert.throws(() => runKey({ ...r, schema: 'flux.run.v3' }), /版本/)
+})
+
+test('旧版诗画计划直接应景，开关跟随快照，切换后自动发布需重新授权', () => {
+  const f = fixture({ poetry: dailyPoetry(), audience: 'friends' })
+  const old = { ...f.p, schema: 'flux.plan.v4', poetry: { ...f.p.poetry } }
+  delete old.poetry.seasonal
+  assert.equal(planKey(old), planKey(f.p))
+  const run = newRun(old, '2027-02-06')
+  assert.equal(run.schema, 'flux.run.v5')
+  assert.equal(runKey(run), 'daily/poetry/runs/' + old.id + '/2027-02-06')
+  assert.equal(selectionTask(old, run.day, []).read().id, 'yuanri')
+  const revised = edit({ ...f, p: old }, { time: '09:10' })
+  assert.equal(revised.schema, 'flux.plan.v5')
+  assert.equal(revised.poetry.seasonal, true)
+  assert.equal(revised.grant, old.grant)
+  const off = edit(f, { poetry: { ...f.p.poetry, seasonal: false } })
+  assert.notEqual(off.grant, f.p.grant)
+  assert.equal(runKey(newRun(off, run.day)), runKey(run))
+  assert.throws(() => planKey({ ...revised, poetry: old.poetry }), /诗画/)
+  assert.throws(() => runKey({ ...run, schema: 'flux.run.v6' }), /诗画/)
+})
+
+test('节令跟随计划所在时区，按星期和额度执行，通知保留节令与全诗', async () => {
+  const day = '2027-08-08'
+  const f = fixture({ poetry: dailyPoetry(), time: '00:10', days: [0], limit: 1 })
+  const scheduled = (iso) => worker(f.api, f.notify, { now: () => Date.parse(iso) })()
+  await scheduled('2027-08-07T16:09Z')
+  assert.equal(f.calls.length, 0)
+  await scheduled('2027-08-07T16:10Z')
+  await scheduled('2027-08-07T16:11Z')
+  await scheduled('2027-08-22T16:10Z')
+  const [r] = await f.daily.runs()
+  assert.equal(r.day, day)
+  assert.equal(r.state, 'done', r.error)
+  assert.equal(r.poem.id, 's082')
+  assert.equal(r.fields.story.zh, r.poem.text)
+  assert.equal(r.caption, fullPoem(r.poem))
+  assert.deepEqual(f.calls.map((v) => v.stage), ['idea', 'image', 'notify'])
+  const prompt = f.calls.at(-1).payload.prompt
+  assert.match(prompt.title, /七夕 · 立秋/)
+  assert(prompt.message.includes(r.caption))
 })
 
 test('库内选诗只接受当期候选，日期取创作日，调整署名重新确认分享，调整时间保留原授权', () => {

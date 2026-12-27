@@ -8,10 +8,10 @@ import { cardSize, inscription, layouts, newCard, preset, ratios, typeset, valid
 import { dailyPoem, findPoems, matchPoem, poems, readPicks, shortlist, suggestBrief, suggestFormat } from '../web/poems.js'
 
 test('诗词库标识、今日一诗、按作者和原文查找与异文保护', () => {
-  assert.equal(poems.length, 365)
-  assert.equal(findPoems('', '', '宋词').length, 120)
-  assert.equal(findPoems('唐诗').length, 150)
-  assert.equal(findPoems('', '', '宋诗').length, 50)
+  assert.equal(poems.length, 411)
+  assert.equal(findPoems('', '', '宋词').length, 122)
+  assert.equal(findPoems('唐诗').length, 182)
+  assert.equal(findPoems('', '', '宋诗').length, 61)
   assert.equal(findPoems('李清照 云中谁寄锦书来', '', '宋词')[0].title, '一剪梅·红藕香残玉簟秋')
   assert.equal(findPoems('宋词，苏轼 明月几时有')[0].author, '宋 · 苏轼')
   assert.equal(findPoems('李清照', '', '唐诗').length, 0)

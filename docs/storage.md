@@ -1,4 +1,4 @@
-# Flux 0.6.3 的对象与跨设备同步
+# Flux 0.6.4 的对象与跨设备同步
 
 ## 真实的数据边界
 
@@ -17,8 +17,8 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 | `objects/cards/<uuid>` | `flux.card.v1` 或 `flux.deleted.v1` | 诗卡的独立索引，更新与删除使用版本条件 |
 | `objects/entries/<uuid>` | `flux.work.v1`、`flux.picture.v1`、`flux.video.v1`、`flux.state.v1` 或 `flux.deleted.v1` | 每条系列版本或历史记录独立更新，保留删除标记 |
 | `objects/daily/plans/<uuid>` | 普通计划 `flux.plan.v2`、连载计划 `flux.plan.v3`，兼读 `flux.plan.v1` | 固定来源版本、计划状态、排期、创作要求、各步模型与 Skill 选择、文案要点及自动发布范围 |
-| `objects/daily/poetry/plans/<uuid>` | 每日诗画计划 `flux.plan.v4` | 固定的场景版本、输入、选诗方式、模型与 Skill、可选诗卡版式和发布设置 |
-| `objects/daily/poetry/runs/<计划 UUID>/<YYYY-MM-DD>` | 每日诗画记录 `flux.run.v5` | 选诗与解诗结果、原画和可选的诗卡、全诗及投递回执 |
+| `objects/daily/poetry/plans/<uuid>` | 每日诗画计划 `flux.plan.v4`、`flux.plan.v5` | 固定的场景版本、输入、选诗方式、节令偏好、模型与 Skill、可选诗卡版式和发布设置 |
+| `objects/daily/poetry/runs/<计划 UUID>/<YYYY-MM-DD>` | 每日诗画记录 `flux.run.v5`、`flux.run.v6` | 选诗与解诗结果、原画和可选的诗卡、全诗及投递回执 |
 | `objects/daily/runs/<计划 UUID>/<YYYY-MM-DD>` | 普通记录 `flux.run.v3`、连载记录 `flux.run.v4`，兼读 `flux.run.v1` 和 `flux.run.v2` | 创作设置快照、当地日期、执行历史、请求幂等键、任务、近期摘要、图片对象 ID、提示词、临时模型、文案、原图路径、发布和通知结果 |
 | `objects/entries/draft` | `flux.state.v1` | 当前账号共用一份可继续编辑的草稿 |
 | `objects/preferences/ai-<stage>` | `flux.ai.v1` | 原有步骤的模型、策略和 Skill 副本 |
@@ -87,6 +87,8 @@ NFS 在 `cyfs:///home/<user>/Apps/Flux/assets/` 下显示 `Pictures` 和 `Videos
 ### 每日诗画
 
 诗画计划和执行记录使用单独的前缀。旧版不会扫描这些键，原有记录无须迁移。`source` 是场景 ID，`work` 指向 `scene-versions/<jobj:…>`，读取时核对应用、本人、Zone 和版本。`poetry` 包含场景名、参考图标记、每次输入的固定值、选诗方式和可选的诗卡预设。`theme` 保存选诗偏好。设置里解诗对应 `choices.vary`，选诗可单独设置 `choices.pick`，原画模型为 `choices.paint`。后台固定每次一幅。
+
+0.6.4 的新建和编辑写入 `flux.plan.v5`，`poetry.seasonal` 是必填布尔值。原 `flux.plan.v4` 维持原结构，解释为默认开启，沿用原对象路径，编辑后按新格式保存。两种计划分别生成 `flux.run.v5` 和 `flux.run.v6`，记录内的配置版本须与执行版本匹配。开关变化与选诗偏好变化一样需要重新确认自动分享。编辑不会覆盖已有记录。旧版客户端无法读取新版计划，跨设备使用时请刷新到最新版本。
 
 执行时先按当地日期和近期成品选诗。轮换按去掉标点和空白的原文去重。库内 AI 选诗先按偏好预选，已写入 `pickInstruction` 的执行重试时按原目录恢复候选标识和顺序，选中后采用库内全文。已保存 `poem` 的执行沿用当时的诗题、作者和原文。联网模式要求启用搜索和具体的 HTTPS 出处，原文及链接由模型给出，Flux 不抓取链接内容。选诗后先检查需要排印的字形，保存 `poem`、全诗 `caption` 和可用的来源信息，再解诗。按本次执行 ID 重建场景的自由项，锁定原诗与场景固定项。模型选诗和解诗各有幂等键、指令和用量记录。
 

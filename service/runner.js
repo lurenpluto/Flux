@@ -10,6 +10,7 @@ import {
   shareAudience,
   steps,
 } from '../web/daily.js'
+import { occasions } from '../web/poetry-calendar.js'
 import { dailyRecipe, fullPoem, poemCard, selectionTask } from '../web/daily-poem.js'
 import { chapterContext, chapterInstruction, lastEpisode, question, readEpisode } from '../web/serial.js'
 import { modelError } from '../web/aicc.js'
@@ -30,7 +31,8 @@ const safeReason = (e) => {
 export function notice(p, r, owner, zone) {
   const failed = r.state === 'failed'
   const input = !failed && r.episode && r.askUntil
-  const title = failed ? 'Flux · 持续创作未完成' : r.poem ? 'Flux · 每日诗画' : 'Flux · 今日新作'
+  const labels = r.poem && r.config?.poetry?.seasonal !== false ? occasions(r.day) : []
+  const title = failed ? 'Flux · 持续创作未完成' : r.poem ? ['Flux', '每日诗画', ...labels].join(' · ') : 'Flux · 今日新作'
   const note = r.work ? '作品已保存。' : r.fields ? '衍生配方已保留。' : ''
   const message = '《' + p.name + '》的 ' + r.day +
     (failed

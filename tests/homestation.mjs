@@ -203,7 +203,7 @@ try {
   assert.equal(posts[0].input.text, r.caption)
   assert.equal(posts[0].input.attachments[0].object, rows[0].file.obj_id)
   console.log('PASS 独立 HomeStation 协议核对、好友可见图文、同键重发与回执查询（测试站使用暂存桶登记附件）')
-  const poem = fullPoem(poems.find((p) => p.id === 'fengqiao'))
+  const poem = fullPoem(poems.find((p) => p.title === '水调歌头·明月几时有'))
   const daily = { id: crypto.randomUUID(), image: { id: rows[1].id }, card: { id: card.id },
     caption: poem, timeline: [{ step: 'publish' }] }
   const receipt = await publish(card, daily, 'friends', async () => true)

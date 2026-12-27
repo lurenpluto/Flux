@@ -105,6 +105,20 @@
 #daily-form [hidden],.dl-poem-inputs:empty { display:none !important }
 .dl-poem-inputs,.dl-poem-setting { display:grid; gap:8px; min-width:0 }
 #daily-form :is(.dl-poem-inputs,.dl-poem-setting) textarea { margin:0 }
+.dl-seasons { background:#f2f6f1; border:1px solid #dee7db; border-radius:16px; padding:14px 16px }
+.dl-seasons [data-calendar] { display:grid; gap:8px; min-width:0 }
+.dl-almanac { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px }
+.dl-almanac button {
+  display:grid; gap:4px; min-width:0; padding:10px 4px; grid-template-columns:100%;
+  border:1px solid #dde5db; background:#fffefa; color:#345340; border-radius:11px
+}
+.dl-almanac button:is(:hover,[aria-pressed=true]) { background:#e3eddf; border-color:#719270 }
+.dl-almanac b { font:600 17px "Songti SC","Noto Serif CJK SC",serif; white-space:normal }
+.dl-almanac span,.dl-almanac time { color:#5c6d5b; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.dl-seasons article {
+  white-space:pre-line; max-height:170px; overflow:auto; text-align:center; line-height:1.9;
+  padding:10px; font-family:"Songti SC","Noto Serif CJK SC",serif; color:#334834
+}
 .dl-imprint { background:#f8f5ed; padding:16px; border:1px solid #e9e2d6; border-radius:16px }
 .dl-proof { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:14px; align-items:center; margin-top:6px }
 .dl-proof figure { margin:0; text-align:center }
@@ -113,6 +127,8 @@
 .dl-wide { grid-column:1/-1 }
 .dl-poem-meta { margin:8px 0; font-size:13px; color:#74634c; line-height:1.6; overflow-wrap:anywhere }
 @media(max-width:550px) {
+  .dl-seasons { padding:12px }
+  .dl-almanac b { font-size:15px }
   .dl-proof { grid-template-columns:minmax(0,1fr) }
   .dl-proof canvas { max-width:174px }
   #daily .lib-head { flex-wrap:wrap; gap:8px }

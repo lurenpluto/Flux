@@ -1,31 +1,58 @@
 import { catalogue } from './poem-catalogue.js'
+import { readings, specialCatalogue } from './poem-seasons.js'
+import { occasions, terms as solarTerms } from './poetry-calendar.js'
 import { parseAnswer } from './recipe.js'
 
 export const candidateLimit = 24
 const plain = (s) => s.replace(/[\p{P}\s]/gu, '')
-export const poems = catalogue.map(([id, title, dynasty, author, theme, verse, group]) => ({
+const entry = ([id, title, dynasty, author, theme, verse, group]) => ({
   id, title, group, author: dynasty + ' · ' + author, tags: theme.split(' '),
   text: verse.replace(/([。！？])(?!$)/g, '$1\n'),
-}))
+})
+export const rotation = catalogue.map(entry)
+export const poems = [...rotation, ...specialCatalogue.map(entry)]
+const byId = new Map(poems.map((p) => [p.id, p]))
+const related = new Map()
+for (const [name, { ids }] of Object.entries(readings)) {
+  const type = solarTerms.includes(name) ? '节气' : '节日'
+  for (const id of ids) related.set(id, [...(related.get(id) || []), name, type])
+}
 const originals = new Map(poems.map((p) => [plain(p.text), p]))
-const index = new Map(poems.map((p) => [p, plain([p.title, p.author, p.text, ...p.tags, p.group].join(' '))]))
-export const groups = [...new Set(poems.map((p) => p.group))].map((name) =>
-  [name, poems.filter((p) => p.group === name).length])
+const index = new Map(poems.map((p) =>
+  [p, plain([p.title, p.author, p.text, ...p.tags, p.group, ...(related.get(p.id) || [])].join(' '))]))
+const groupNames = new Set(poems.map((p) => p.group))
+export const groups = [...groupNames].map((name) => [name, poems.filter((p) => p.group === name).length])
 
 export function matchPoem(text) {
   return originals.get(plain(text))
 }
 export function findPoems(query, tag, group) {
-  const terms = query.trim().split(/[\s，,、]+/).map(plain)
-  return poems.filter((p) => (!group || p.group === group) && (!tag || p.tags.includes(tag)) &&
-    terms.every((term) => index.get(p).includes(term)))
+  const terms = query.trim().split(/[\s，,、]+/).map(plain).map((s) =>
+    s.endsWith('节') && Object.hasOwn(readings, s.slice(0, -1)) ? s.slice(0, -1) : s)
+  return poems.filter((p) => (!group || p.group === group) &&
+    (!tag || p.tags.includes(tag) || related.get(p.id)?.includes(tag)) &&
+    terms.every((term) => groupNames.has(term) ? p.group === term : index.get(p).includes(term)))
 }
 
 function dayNumber(now) {
   return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
 }
+export function seasonalReading(day, available = () => true) {
+  const names = occasions(day)
+  for (const name of names) {
+    const { ids, theme } = readings[name]
+    const works = ids.map((id) => byId.get(id)).filter(available)
+    if (works.length) return { name, label: names.join(' · '), theme, works }
+  }
+}
+export function dailyChoice(now = new Date()) {
+  const n = dayNumber(now)
+  const day = new Date(n * 86400000).toISOString().slice(0, 10)
+  const reading = seasonalReading(day)
+  return { poem: reading?.works[0] ?? rotation[n % rotation.length], label: reading?.label }
+}
 export function dailyPoem(now = new Date()) {
-  return poems[dayNumber(now) % poems.length]
+  return dailyChoice(now).poem
 }
 
 export function shortlist(wish, pool = poems, day = dayNumber(new Date())) {

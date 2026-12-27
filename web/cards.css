@@ -228,6 +228,9 @@
     padding-inline: 7px;
     font-size: 13px;
   }
+  #book-filter button {
+    padding-inline: 6px;
+  }
   #book-list {
     margin-top: 0;
     flex-basis: 115px;

@@ -25,6 +25,7 @@ import { describe, planStages as stages } from './preferences.js'
 import { bindPoetry, poetryFields } from './poetry-plan-ui.js'
 import { checkLettering, selections } from './daily-poem.js'
 import { layouts } from './card.js'
+import { occasions } from './poetry-calendar.js'
 
 function nextDay(p, runs, now = Date.now()) {
   const { day, time } = localTime(p.zone, now)
@@ -35,9 +36,10 @@ function nextDay(p, runs, now = Date.now()) {
     if (p.end && key > p.end) break
     if (!p.days.includes(date.getUTCDay()) || atLimit(p, runs, key)) continue
     if (i === 0 && (runs.some((r) => r.day === day) || day === first.day && p.time < first.time)) continue
+    const labels = p.poetry && p.poetry.seasonal !== false ? occasions(key) : []
     return (i === 0
       ? time >= p.time ? '等待后台执行' : '今天 ' + p.time
-      : (i === 1 ? '明天' : key.slice(5)) + ' ' + p.time)
+      : (i === 1 ? '明天' : key.slice(5)) + ' ' + p.time) + (labels.length ? ' · ' + labels.join(' · ') : '')
   }
   return ''
 }
@@ -568,7 +570,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
         ${
       p.serial ? '<p>角色 · ' + esc(p.serial.cast || latest?.episode.cast || 'AI 将在开篇设定') + '</p>' : ''
     }
-        ${p.poetry ? '<p>' + selections[p.poetry.selection] + (p.theme ? ' · ' + esc(p.theme) : '') +
+        ${p.poetry ? '<p>' + selections[p.poetry.selection] + (p.poetry.seasonal !== false ? ' · 跟着节气读诗' : '') + (p.theme ? ' · ' + esc(p.theme) : '') +
           (p.choices.pick ? ' · ' + esc(describe(p.choices.pick)) : '') + '</p>' : ''}
         <p>${p.poetry ? '解诗' : '衍生'} · ${esc(describe(p.choices.vary))}</p><p>生图 · ${esc(describe(p.choices.paint))}</p>
         ${p.poetry
