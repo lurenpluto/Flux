@@ -11,6 +11,7 @@ import { syncUI } from './sync-ui.mjs'
 import { readOutput } from '../web/media.js'
 import { Library } from '../web/library.js'
 import { services } from '../web/platform.js'
+import { defaultPoetry } from '../web/scenes.js'
 import { fromIdea, fromImage, start } from '../web/recipe.js'
 import { bucket, buckyos, ndm, ndn } from '../dist/sdk/browser.mjs'
 
@@ -200,7 +201,7 @@ async function suite() {
     return
   }
   const device = (os = api(), rows = []) => new Library({ replace: async () => {} }, os, rows)
-  assert.deepEqual(await api().remote.audit(), { series: 0, history: 0, draft: 0, deleted: 0, ai: 0 })
+  assert.deepEqual(await api().remote.audit(), { series: 0, history: 0, draft: 0, deleted: 0, ai: 0, scene: 0 })
   const a = device(), b = device()
   const legacy = { id: crypto.randomUUID(), kind: 'series', date: 10, name: '旧版', recipe: start() }
   const oldBucket = bucket.userBucketId(app, user, 'series')
@@ -289,7 +290,11 @@ async function suite() {
   const restored = device()
   await restored.sync()
   const works = restored.records.filter((r) => r.picture)
-  assert.equal(works.length, 10)
+  assert.equal(works.length, 14)
+  const poems = works.filter((r) => r.name === '山行')
+  assert.equal(poems.length, 4)
+  assert(poems.every((r) => r.recipe.idea.includes('霜叶红于二月花') && r.picture.prompt.includes('绘制规则仅限本场景')))
+  assert.equal(restored.scenes.find((r) => r.name === '同步测试 · 诗画').template.count, 4)
   const board = works.filter((r) => r.name === '茶杯里的云鲸')
   assert.equal(board.length, 4)
   assert.equal(new Set(board.map((r) => r.picture.batch)).size, 1)
@@ -320,7 +325,7 @@ async function suite() {
   await assert.rejects(api().remote.verifyPicture({ ...scene, rev: board[0].rev }), /作品版本已变化/)
   const downloaded = await api().remote.original(scene.file)
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), await readFile('web/scenes/snow.webp'))
-  console.log('PASS AICC 临时输出移除与存储重启后，10 张作品、原图与派生关系完整')
+  console.log('PASS AICC 临时输出移除与存储重启后，14 张作品、原图与派生关系完整')
   const video = restored.records.find((r) => r.video?.taskId === 't-film')
   assert.equal(restored.records.find((r) => r.video?.taskId === 't-pair').video.route.model, 'direct@studio')
   assert.equal(video.name, '茶杯里的云鲸')
@@ -409,7 +414,47 @@ async function suite() {
     assert.equal((await client.get(assets, 'Resources/images/' + ref.sha256 + '.jpg')).obj_id, ref.obj_id)
     console.log('PASS 空间不足时中止旧图整理、保留原件，新参考图回退到文档区')
   }
+  const left = device(), right = device()
+  await left.sync()
+  const template = defaultPoetry(recipe)
+  template.rules.mood = { mode: 'input' }
+  const poetry = await left.saveScene({ name: '秋日诗画', template, photo })
+  await left.sync()
+  await right.sync()
+  const readScene = right.rows.get(poetry.id)
+  assert.equal(readScene.photo, photo)
+  assert.deepEqual(readScene.template, template)
+  const firstVersion = readScene.rev.obj_id
+  const pinned = 'scene-versions/' + firstVersion
+  const object = await (await client.fetchObject(objects, 'scenes/' + poetry.id)).json()
+  assert.equal(object.schema, 'flux.scene.v1')
+  assert.deepEqual(object.author, work.author)
+  assert.equal(String(ndn.buildNamedObjectByJson('jobj', object)[0]), firstVersion)
+  assert.equal(object.asset.obj_id, work.asset.obj_id)
+  assert.equal(object.recipe, undefined)
+  assert(!JSON.stringify(object).includes(';base64,'))
+  assert(!right.records.some((r) => r.id === poetry.id))
+  await left.saveScene({ ...readScene, name: '秋山甲' }, left.rows.get(poetry.id))
+  await right.saveScene({ ...readScene, name: '秋山乙' }, readScene)
+  await left.sync()
+  await right.sync()
+  const conflict = right.conflicts.get(poetry.id)
+  assert.equal(conflict.remote.name, '秋山甲')
+  await right.resolve(conflict, 'both')
+  await right.sync()
+  await left.sync()
+  const duplicate = left.scenes.find((r) => r.name.includes('秋山乙'))
+  assert(duplicate && duplicate.id !== poetry.id)
+  await left.saveScene(null, left.rows.get(poetry.id))
+  await left.sync()
+  await right.sync()
+  assert(right.rows.get(poetry.id).deleted)
+  assert.equal(right.rows.get(duplicate.id).photo, photo)
+  assert.equal((await client.get(objects, pinned)).obj_id, firstVersion)
+  assert.equal((await client.get(objects, 'works/' + workId)).obj_id, workId)
+  console.log('PASS 独立场景对象、共享风格原件、并发编辑、保留两份和移除后历史版本绑定')
   const audit = await api().remote.audit()
+  assert(audit.scene >= 1)
   assert.equal(audit.ai, 8)
   assert.equal(restored.rows.get('ai-caption').choice.policy.local_only, true)
   assert.equal(restored.rows.get('ai-captionVision').choice.model, 'visual@studio')

@@ -4,6 +4,7 @@ import { icon } from './icons.js'
 import { $, callDetails, esc, pressed } from './view.js'
 import { breakdown, usageLabel } from './usage.js'
 import { generate, source } from './recipe.js'
+import { openSettings } from './settings.js'
 import { describe, stages } from './preferences.js'
 import { frameNotes, framePrompts, paintStage, plan, prepareFrame, restoreBatch, runFrame } from './batch.js'
 
@@ -25,6 +26,7 @@ export async function renderer(context) {
   const complete = () => done() === batch.items.length
   const queued = () => batch.items.filter((i) => !i.done && !i.sent && !i.error)
   const row = (item) => library.rows.get(item.id)
+  const batchChoice = () => batch.schema === 4 ? batch.choice : preference(paintStage(batch.recipe))
   if (batch) {
     batch = restoreBatch(batch)
     for (const item of batch.items) if (row(item)) item.done = true
@@ -89,12 +91,14 @@ export async function renderer(context) {
   function compose(d, parent, name, story) {
     const board = story?.board
     const stage = paintStage(d)
+    const scoped = story?.routes ?? context.routes?.(d)
+    const currentChoice = () => (scoped?.preference ?? preference)(stage)
     const image = source(d)
-    let count = board?.shots.length ?? 1, choice = preference(stage)
+    let count = board?.shots.length ?? 1, choice = currentChoice()
     const series = [
       ...new Set((library?.records || []).filter((r) => r.kind === 'series').map((r) => r.name)),
     ]
-    title.textContent = board ? '确认生成故事系列' : '生成图片'
+    title.textContent = board ? story.poetry ? '确认生成诗画组图' : '确认生成故事系列' : '生成图片'
     body.innerHTML = `
       <div class="paint-source">
         ${image ? `<img src="${image}" alt="">` : icon('type')}
@@ -171,12 +175,12 @@ export async function renderer(context) {
       copyPrompts.textContent = '复制全部提示词'
     }
     const changeChoice = () => {
-      choice = preference(stage)
+      choice = currentChoice()
       get('.skill-disclosure').hidden = !choice.skill
       get('[data-plan] span').textContent = stages[stage].title + ' · ' + describe(choice)
       preview()
     }
-    get('[data-plan]').onclick = () => settings(stage, changeChoice)
+    get('[data-plan]').onclick = () => (scoped?.settings ?? settings)(stage, changeChoice)
     const drafts = new Map()
     const arrange = () => {
       warn()
@@ -234,7 +238,7 @@ export async function renderer(context) {
           await os.login()
           return
         }
-        if (JSON.stringify(choice) !== JSON.stringify(preference(stage))) {
+        if (JSON.stringify(choice) !== JSON.stringify(currentChoice())) {
           changeChoice()
           warn('生图设置已更新，请核对模型和提示词后再提交。')
           return
@@ -244,7 +248,7 @@ export async function renderer(context) {
           base: base?.value,
           board,
           notes: notes(),
-          choice,
+          choice, scene: !!scoped,
           parent,
           negative: avoid.checked,
         })
@@ -254,7 +258,7 @@ export async function renderer(context) {
         body.oninput = null
         body.scrollTop = 0
         error = ''
-        await run(queued())
+        await run(queued(), choice)
       } catch (e) {
         warn(e.message)
       }
@@ -335,7 +339,7 @@ export async function renderer(context) {
     const count = batch.items.length
     const waiting = queued()
     const stage = paintStage(batch.recipe)
-    const next = preference(stage)
+    const next = batchChoice()
     body.innerHTML = `<div class="line batch-head"><strong>${
       esc(batch.name)
     }</strong><span>已保存 ${done()} / ${count}</span></div>
@@ -429,7 +433,14 @@ export async function renderer(context) {
       }</div>`
     warn(error)
     const configure = get('[data-plan]')
-    if (configure) configure.onclick = () => settings(stage, progress)
+    if (configure) configure.onclick = () => {
+      if (batch.schema !== 4) return settings(stage, progress)
+      openSettings(os, stage, batchChoice, async (_, choice) => {
+        const next = { ...batch, choice }
+        await db.keepRender(next)
+        batch = next
+      }, progress, [stage], '本组')
+    }
     for (const el of dialog.querySelectorAll('[data-frame]')) {
       el.onclick = () => showWork(row(batch.items[Number(el.dataset.frame)]))
     }
@@ -439,7 +450,7 @@ export async function renderer(context) {
     for (const el of dialog.querySelectorAll('[data-retry]')) {
       el.onclick = async () => {
         const item = batch.items[Number(el.dataset.retry)]
-        const choice = preference(stage)
+        const choice = batchChoice()
         if (item.sent && !await ask(
           '重新生成图片？', '重新生成', '将按当前' + stages[stage].title + '设置再次调用模型，可能再次收费。',
           {
@@ -512,7 +523,7 @@ export async function renderer(context) {
       time.textContent = '本张 ' + Math.floor((Date.now() - start) / 1000) + ' 秒 · 收起后请保持页面打开'
     }
   }
-  async function run(items, choice = preference(paintStage(batch.recipe))) {
+  async function run(items, choice = batchChoice()) {
     if (busy) return
     busy = true
     taking = items.length === 1 && items[0].sent

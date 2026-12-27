@@ -1,0 +1,305 @@
+.scene-bar {
+  margin: -6px 0 22px;
+  flex-wrap: wrap;
+}
+.scene-bar .group {
+  margin-left: auto;
+}
+#scene-total:empty {
+  display: none;
+}
+#scene-total {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+#poetry, .poem-sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.poem-sheet {
+  overflow: hidden;
+  flex: 1;
+}
+.poem-page {
+  flex: 1;
+  padding: 27px 30px 23px;
+  text-align: center;
+  background: #faf5ec url('./poem.svg') center bottom / 100% auto no-repeat;
+  color: #3b3a31;
+}
+.poem-meta, .poem-page p, .poem-byline {
+  color: #756e60;
+  font-size: 13px;
+}
+.poem-meta, .poem-settings .line {
+  display: flex;
+  align-items: center;
+}
+.poem-meta {
+  justify-content: center;
+  gap: 6px;
+}
+.poem-meta svg {
+  width: 14px;
+}
+.poem-page h2, .poem-lines {
+  font-family: 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+  overflow-wrap: anywhere;
+}
+.poem-page h2 {
+  font-size: clamp(22px,2.2vw,30px);
+  letter-spacing: .13em;
+  margin: 12px 0;
+}
+.poem-lines {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 0 6px;
+  scrollbar-width: thin;
+}
+.poem-lines button, .poem-lines div {
+  font-size: clamp(17px,1.6vw,22px);
+  line-height: 1.65;
+  letter-spacing: .12em;
+  white-space: normal;
+  display: block;
+  padding: 5px 10px;
+  margin: 0 auto;
+  max-width: 100%;
+  border-radius: 10px;
+  min-height: 42px;
+}
+.poem-lines button[aria-pressed=true], .poem-lines button:hover {
+  color: #a83c1f;
+  background: #fffbf5df;
+}
+.poem-lines small {
+  display: inline-block;
+  vertical-align: middle;
+  letter-spacing: .03em;
+  border-radius: 4px;
+  font: 12px/1.6 system-ui,sans-serif;
+  padding: 1px 5px;
+  margin: 0 8px;
+  color: white;
+  background: #b94224;
+}
+.poem-page p {
+  margin-top: 18px;
+  display: inline-block;
+  background: #fff9f0e3;
+  border-radius: 12px;
+  padding: 3px 9px;
+  color: #665849;
+}
+.poem-settings, .scene-value, .scene-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.poem-settings {
+  grid-template-columns: minmax(0,1fr);
+  padding: 18px 22px;
+  font-size: 14px;
+}
+.poem-settings .line {
+  min-width: 0;
+}
+.poem-settings b {
+  font-weight: 500;
+  flex: none;
+}
+.poem-settings .seg button {
+  padding: 0 11px;
+}
+.poem-style {
+  min-width: 0;
+  justify-content: flex-start;
+  min-height: 39px;
+}
+.poem-style span, #scene-choices b {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.poem-style img, .scene-ref img {
+  width: 35px;
+  height: 35px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.poem-style svg, .poem-byline {
+  color: #71736b;
+}
+.poem-byline {
+  overflow-wrap: anywhere;
+}
+.in-poetry #formats {
+  display: none;
+}
+.in-poetry .insight::before {
+  content: '画意  ';
+  font-weight: 650;
+}
+.scene-options, .scene-policy > div {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 12px;
+}
+.scene-policy > div {
+  grid-template-columns: 122px minmax(0,1fr);
+  align-items: start;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.scene-policy > div:has(.scene-value[hidden]) label {
+  grid-column: span 2;
+  grid-template-columns: 1fr 122px;
+  align-items: center;
+}
+.scene-policy .scene-value {
+  align-self: end;
+}
+#body .style-picks {
+  gap: 6px;
+}
+#body .style-picks button {
+  padding: 5px 9px;
+}
+#body .scene-ref {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.scene-new, .scene-card {
+  padding: 17px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.scene-new {
+  background: #faf5ec url('./poem.svg') center bottom / 100% auto no-repeat;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.scene-new svg {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+#body .scene-new p {
+  color: #524934;
+  margin-top: 5px;
+}
+.scene-card small {
+  flex: none;
+  color: #6c6e64;
+}
+.scene-card .group {
+  justify-content: end;
+}
+.scene-card .icon {
+  margin-right: auto;
+}
+.scene-card code {
+  font-size: 13px;
+  white-space: normal;
+  display: block;
+  padding: 9px 0;
+}
+.scene-rules {
+  display: grid;
+  gap: 7px;
+  border-radius: 11px;
+  background: var(--soft);
+  padding: 12px;
+  font-size: 13px;
+}
+.scene-rules b {
+  color: #77766a;
+  font-weight: 500;
+  display: inline-block;
+  min-width: 72px;
+}
+#scene-choices button {
+  display: flex;
+  width: 100%;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+#scene-choices b {
+  margin-left: auto;
+  font-weight: 500;
+  color: #626259;
+}
+#popup:has(#scene-confirm) .modal-actions {
+  position: sticky;
+  bottom: -24px;
+  background: white;
+  padding: 12px 0 20px;
+  border-top: 1px solid var(--line);
+}
+#popup:has(#scene-confirm) .modal-head h2 {
+  overflow-wrap: anywhere;
+}
+@media (max-width:1000px) {
+  .poem-page {
+    padding: 20px 10px;
+  }
+  .poem-settings {
+    padding: 16px;
+  }
+  .poem-settings .seg button {
+    padding-inline: 8px;
+  }
+}
+@media (max-width:790px) {
+  #popup:has(#scene-confirm) .modal-actions {
+    bottom: -17px;
+    padding-bottom: 14px;
+  }
+}
+@media (max-width:540px) {
+  .scene-bar {
+    gap: 7px;
+    margin-bottom: 16px;
+  }
+  .scene-bar .btn.small {
+    padding: 6px;
+    font-size: 13px;
+  }
+  .scene-bar svg {
+    display: none;
+  }
+  .scene-policy > div {
+    grid-template-columns: 100%;
+  }
+  .scene-policy > div label.stack {
+    grid-template-columns: 1fr 122px;
+    grid-column: 1;
+    align-items: center;
+  }
+  .scene-policy > div:has(.scene-value[hidden]) label {
+    grid-column: 1;
+  }
+  .poem-lines button, .poem-lines div {
+    letter-spacing: .08em;
+    min-height: 40px;
+  }
+  .poem-settings .seg button {
+    padding-inline: 6px;
+  }
+  .poem-settings .line {
+    gap: 6px;
+    min-width: 0;
+  }
+  .poem-settings .btn.small {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .scene-new, .scene-card {
+    padding: 12px;
+  }
+}

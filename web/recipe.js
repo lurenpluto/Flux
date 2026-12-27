@@ -394,21 +394,26 @@ export function handoff(d, task, extraFields) {
       '\nEnglish\n' + generate(d, 'en')
   }
   const analyze = task === 'analyze'
-  return '你是一名艺术指导。' +
+  const poetry = task === 'poem'
+  return (poetry
+    ? '你是诗画艺术指导。先解诗，再写出可修改的画意。insight 用中文简析时令、地点、关键意象、情感与用色，不猜测作者或时代。' +
+      'scene 写景物与空间，composition 写构图与视角，light 写光源和色彩，mood 写氛围。优先突出主景指定的诗句，不作字面误读。' +
+      '固定与本次输入的字段均已锁定，仅发挥未锁定的部分。title 取诗意为名。'
+    : '你是一名艺术指导。') +
     (analyze
       ? (source(d)
         ? (text ? '从参考图提取画风和笔触，围绕原文重新设计画面。' : '分析我随附的参考图。观察物体、材质、前中远景、光源和色彩，不要照抄示例。')
         : '把下面的原始想法扩展成可绘制的完整场景。')
       : (text ? '根据原文创作插画，补全未锁定的画面描述。' : '基于当前配方产生一个新创意。') +
-        '变化幅度为' + levels[d.level] + '。' + variationHint(d) +
+        '变化幅度为' + levels[d.level] + '。' + (poetry ? '先将诗文转成完整具体的画面，变化幅度只影响自由项的表达' : variationHint(d)) +
         '。保留这些锁定字段 ' +
         d.locks.join(', ') + '。锁定项若缺少英文，只补上对应翻译。替换相关元素，避免材质或时空冲突。') +
     '\n' + seed +
     (text ? '\nfields.story.zh 逐字保留原文和换行，en 为忠实翻译。' : '') +
     (analyze ? '\n同时拟一个 4 到 12 字的中文系列名 title，取自主体和意境，不用文件名、引号或“图片灵感”等泛称。' : '') +
     '\n返回严格 JSON，形如 ' + JSON.stringify({
-      ...(analyze ? { title: '系列名' } : {}),
-      insight: '最值得保留的三个视觉特征',
+      ...(analyze || poetry ? { title: '系列名' } : {}),
+      insight: poetry ? '时令、意象、情感与光色' : '最值得保留的三个视觉特征',
       fields: Object.fromEntries(keys.map((key) => [key, { zh: '…', en: '…' }])),
       ...extraFields,
     }) + '。fields 必须完整包含 ' +
@@ -438,7 +443,9 @@ export function parseAnswer(raw, onRepair) {
   }
 }
 
-export function applyAnswer(d, raw, task, onRepair) {
+export const focusText = (line, lang) => lang === 'en' ? 'Main motif inspired by “' + line + '”.' : '主景取自「' + line + '」。'
+
+export function applyAnswer(d, raw, task, onRepair, focus) {
   const parsed = parseAnswer(raw, onRepair)
   if (task === 'polish') {
     if (!plain(parsed?.zh, 12000) || !plain(parsed?.en, 12000)) throw Error('需要完整的 zh 和 en 提示词')
@@ -452,6 +459,11 @@ export function applyAnswer(d, raw, task, onRepair) {
           lines.push(styleReference[lang])
         }
         if (d.locks.includes('style') && !parsed[lang].includes(style)) lines.push(style)
+        for (const key of ['composition', 'light', 'mood']) {
+          const value = d.fields[key][lang] || d.fields[key].zh
+          if (d.locks.includes(key) && !parsed[lang].includes(value)) lines.push(value)
+        }
+        if (focus && !parsed[lang].includes(focusText(focus, lang))) lines.push(focusText(focus, lang))
       }
       const text = [...lines, parsed[lang]].join('\n')
       if (text.length > 12000) throw Error('润色结果加上原文超过 12000 字，请精简画面描述')
@@ -460,14 +472,21 @@ export function applyAnswer(d, raw, task, onRepair) {
     return { ...d, edits }
   }
   const fields = readFields(parsed?.fields, true)
-  if (task === 'vary') {
+  if (task === 'vary' || task === 'poem') {
     for (const k of d.locks) {
       if (k === 'story' && subject(d)) continue
-      fields[k] = pair(d.fields[k].zh, d.fields[k].en || fields[k].en)
+      fields[k] = pair(d.fields[k].zh, d.fields[k].en || (subject(d) && fields[k].zh !== d.fields[k].zh ? '' : fields[k].en))
     }
   }
   if (subject(d)) {
     fields.story = pair(subject(d), d.fields.story.en || (fields.story.zh === subject(d) ? fields.story.en : ''))
+  }
+  if (task === 'poem' && focus) {
+    for (const lang of ['zh', 'en']) {
+      const anchor = focusText(focus, lang)
+      if (!fields.scene[lang].includes(anchor)) fields.scene[lang] = anchor + ' ' + fields.scene[lang]
+    }
+    if (fields.scene.zh.length > 1200 || fields.scene.en.length > 1200) throw Error('画面描述加上主景超过 1200 字，请精简后重试')
   }
   const insight = plain(parsed?.insight, 2000) ? parsed.insight : ''
   let title = d.title

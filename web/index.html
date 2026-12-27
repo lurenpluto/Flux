@@ -8,6 +8,7 @@
   <link rel="icon" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./daily.css">
+  <link rel="stylesheet" href="./poetry.css">
 </head>
 <body>
 <header class="top">
@@ -29,12 +30,23 @@
 </header>
 <main class="wrap">
   <div id="studio" hidden>
+    <div class="scene-bar line">
+      <div class="seg" aria-label="创作方式">
+        <button id="free-mode" aria-pressed="true"><i data-i="studio"></i>自由创作</button>
+        <button id="poetry-mode" aria-pressed="false"><i data-i="story"></i>诗画</button>
+      </div>
+      <div class="group">
+        <button id="save-scene" class="btn small" hidden><i data-i="bookmark"></i>存为场景</button>
+        <button id="my-scenes" class="btn small"><i data-i="gallery"></i>我的场景<span id="scene-total"></span></button>
+      </div>
+    </div>
     <div class="workspace">
+      <section id="poetry" hidden></section>
       <section class="source">
         <div class="line head">
           <h1>灵感来源</h1>
           <div class="seg inputs" aria-label="选择创作来源">
-            <button data-act="gallery"><i data-i="image"></i>场景</button>
+            <button data-act="gallery"><i data-i="image"></i>选图</button>
             <button data-act="upload"><i data-i="upload"></i>上传<span>图片</span></button>
             <button data-act="paste" title="粘贴剪贴板中的图片" aria-label="粘贴图片"><i data-i="paste"></i>粘贴<kbd></kbd></button>
             <button data-act="idea"><i data-i="type"></i>文字</button>

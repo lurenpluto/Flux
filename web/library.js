@@ -21,6 +21,10 @@ export class Library {
   get pending() {
     return [...this.rows.values()].filter((r) => r.pending).length
   }
+  get scenes() {
+    return [...this.rows.values()].filter((r) => r.kind === 'scene' && !r.deleted)
+      .sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
+  }
   get records() {
     return [...this.rows.values()].filter((r) => (r.kind === 'history' || r.kind === 'series') && !r.deleted)
       .sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
@@ -57,6 +61,17 @@ export class Library {
     }
     return this.store(row)
   }
+  async saveScene(value, previous) {
+    if (previous && (this.rows.get(previous.id) !== previous || this.conflicts.has(previous.id) || previous.deleted)) {
+      throw Error('场景已变化或存在冲突，请重新打开后选择版本')
+    }
+    const id = previous?.id ?? 'scene-' + crypto.randomUUID()
+    if (!value && !previous) throw Error('没有可移除的场景')
+    if (value && this.scenes.some((r) => r.name === value.name && r.id !== id)) throw Error('已有同名场景，请更换名称')
+    const row = value ? { id, kind: 'scene', name: value.name, date: Date.now(), template: value.template, photo: value.photo }
+      : { id, kind: 'scene', deleted: true }
+    return this.edit(validate(row))
+  }
   async renameSeries(previous, name) {
     if (this.error) throw this.error
     if (typeof name !== 'string' || !name.trim() || name.length > 48) throw Error('请填写 1 到 48 字的系列名')
@@ -85,10 +100,18 @@ export class Library {
     if (choice === 'both') {
       if (local.kind === 'ai') throw Error('请选择一份 AI 设置')
       if (local.deleted || remote.deleted) throw Error('已移除的版本无法另存')
-      const copy = local.kind === 'series'
-        ? { ...local }
-        : { kind: 'history', star: true, parent: local.parent, recipe: local.recipe }
-      await this.edit({ ...copy, id: crypto.randomUUID(), date: Date.now() })
+      if (local.kind === 'scene') {
+        let suffix = 1
+        const base = local.name.slice(0, 34) + ' · 本机副本'
+        let name = base
+        while (this.scenes.some((r) => r.name === name) || remote.name === name) name = base + ' ' + ++suffix
+        await this.saveScene({ ...local, name })
+      } else {
+        const copy = local.kind === 'series'
+          ? { ...local }
+          : { kind: 'history', star: true, parent: local.parent, recipe: local.recipe }
+        await this.edit({ ...copy, id: crypto.randomUUID(), date: Date.now() })
+      }
       check()
     }
     await this.store(choice === 'local' ? { ...local, rev: remote.rev, attempt: null } : remote)
@@ -169,7 +192,7 @@ export class Library {
   }
   async ack(row, rev, file) {
     if (file) row = { ...row, file, original: undefined }
-    const author = row.kind === 'series' && !row.deleted ? this.os.remote.author : undefined
+    const author = ['series', 'scene'].includes(row.kind) && !row.deleted ? this.os.remote.author : undefined
     await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
     this.refresh()
     if ((row.picture || row.video) && file && !row.deleted) {

@@ -1,3 +1,4 @@
+import { sceneRules, sceneSummary } from './scenes.js'
 import { dimensions, formats, levels } from './catalog.js'
 import {
   applyAnswer, brief, bundle, choices, fromIdea, generate, handoff, illustrate, parseAnswer, scope, source, subject,
@@ -8,7 +9,7 @@ import { icon } from './icons.js'
 import { extensions, receipts } from './media.js'
 import { $, button, callDetails, esc, showUsage } from './view.js'
 import { usageLabel } from './usage.js'
-import { readStory, still, storyBrief, storyExample, storySource, videoScript } from './story.js'
+import { poemBoard, readStory, still, storyBrief, storyExample, storySource, videoScript } from './story.js'
 
 const dialog = $('#popup')
 let timer
@@ -368,10 +369,13 @@ function storyEditor(el, d, board, reply) {
 
 export function assistant(d, os, task, accept, preference, settings, openBoard, seed) {
   if (active) return reopen()
-  let series = !!seed
-  const draft = { outline: seed?.outline ?? (subject(d) || d.idea), count: seed?.count ?? 4 }
+  const poetry = !!seed?.poetry || task === 'poem'
+  let series = !!seed?.count
+  const draft = { poetry, outline: seed?.outline ?? (subject(d) || d.idea), count: seed?.count ?? 4 }
   const options = { name: seed?.name, negative: seed?.negative }
-  const titles = { analyze: source(d) ? '识图' : '拆解想法', vary: '创意衍生', polish: '润色提示词' }
+  const titles = poetry
+    ? { poem: '解诗', vary: '诗画组图', polish: '润色提示词' }
+    : { analyze: source(d) ? '识图' : '拆解想法', vary: '创意衍生', polish: '润色提示词' }
   const root = document.createElement('div')
   root.className = 'ai-panel'
   const get = (selector) => root.querySelector(selector)
@@ -387,7 +391,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
   }
   function draw() {
     const story = task === 'vary' && series ? draft : null
-    const title = story ? '故事分镜' : titles[task]
+    const title = story && !poetry ? '故事分镜' : titles[task]
     root.classList.toggle('story-panel', !!story)
     const picture = task === 'analyze' && source(d)
     const stage = stageFor(task, picture)
@@ -397,6 +401,8 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
     const description = story
       ? d.aspect + ' · ' + (d.lang === 'zh' ? '中文' : 'English') + (d.ref ? ' · 生图时附参考图' : '') +
         (locks ? ' · 保留' + locks : '')
+      : task === 'poem'
+      ? '从原诗提炼意象、时令与情感，安排构图和光色。保留' + locks + '。'
       : task === 'analyze'
       ? (picture ? '提取画风、构图和光色，推荐系列名。应用后仍是草稿。' : '把文字想法扩展成完整配方。')
       : task === 'vary'
@@ -414,24 +420,25 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         <div><strong>${story && !source(d) ? '文字配方' : esc(d.title)}</strong><p>${esc(description)}</p></div>
       </div>
       ${subject(d) && !story ? `<div class="subject-excerpt"><b>按原文作画</b>${esc(subject(d))}</div>` : ''}
-      ${task === 'vary' ? `<div class="seg story-switch" aria-label="衍生方式">
+      ${task === 'vary' ? `<div ${poetry ? 'hidden' : ''} class="seg story-switch" aria-label="衍生方式">
         <button data-variation="single" aria-pressed="${!story}">单张创意</button>
         <button data-variation="series" aria-pressed="${!!story}">${icon('gallery')}故事系列</button>
       </div>` : ''}
       ${story ? `<div class="story-setup">
-        <div class="line"><label for="story-outline">${subject(d) ? '按原文顺序分镜' : '故事经过'}</label><button class="btn small" data-example>填入示例</button></div>
-        <textarea id="story-outline" rows="4" maxlength="1000" placeholder="谁在什么地方？发生了什么变化？最后留下了什么？">${esc(story.outline)}</textarea>
-        <div class="line"><span>分镜数量</span><div class="seg" aria-label="分镜数量">${[2, 3, 4].map((n) =>
+        <div class="line"><label for="story-outline">${subject(d) ? '按原文顺序分镜' : '故事经过'}</label><button class="btn small" data-example ${poetry ? 'hidden' : ''}>填入示例</button></div>
+        <textarea id="story-outline" ${poetry ? 'readonly' : ''} rows="4" maxlength="1000" placeholder="谁在什么地方？发生了什么变化？最后留下了什么？">${esc(story.outline)}</textarea>
+        <div class="line"><span>${poetry ? '组画幅数' : '分镜数量'}</span><div class="seg" aria-label="分镜数量">${[2, 3, 4].map((n) =>
           `<button data-shots="${n}" aria-pressed="${n === story.count}">${n} 张</button>`
         ).join('')}</div></div>
       </div>` : ''}
+      ${poetry && story ? '<button class="btn small" data-group-local>按原句排画 · 不调用解诗模型</button>' : ''}
       <button class="ai-plan" data-config>${icon('settings')}<span></span><b>设置</b>${icon('next')}</button>
       <section class="ai-status">
         <div class="line"><strong class="ai-state" role="status">BuckyOS AICC</strong><span class="elapsed"></span></div>
         <div class="ai-model">${route}</div>
         <p class="ai-meta">${
       os.user
-        ? story ? '先调用一次文字模型，可能产生费用。确认分镜后再生图。'
+        ? story ? (poetry ? 'AI 编排调用一次文字模型，可能计费。确认组画后再生图。' : '先调用一次文字模型，可能产生费用。确认分镜后再生图。')
         : (picture ? '发送压缩参考图和任务说明' : '仅发送文字任务') + '，调用可能产生费用。'
         : '需要登录 BuckyOS 才能使用系统模型。'
     }</p>
@@ -441,7 +448,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       <div class="ai-output" hidden></div>
       <div class="ai-actions">${
       os.user
-        ? button('run', story ? '生成故事分镜' : '开始' + title, 'primary', 'spark')
+        ? button('run', story ? (poetry ? 'AI 编排组画' : '生成故事分镜') : '开始' + title, 'primary', 'spark')
         : os.login
         ? button('login', '登录 BuckyOS', 'primary')
         : ''
@@ -499,15 +506,19 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
     }
     showChoice()
     config.onclick = () => settings(stage, showChoice)
-    const stageButtons = root.querySelectorAll('[data-step], [data-variation]')
+    const stageButtons = root.querySelectorAll('[data-step], [data-variation], [data-group-local]')
     for (const b of stageButtons) {
+      if (b.hasAttribute('data-group-local')) continue
       b.onclick = async () => {
         if (b.getAttribute('aria-pressed') === 'true') return
         if (reply.value.trim() && !await ask(
           '切换创作阶段？', '切换阶段', '切换后会清空尚未应用的结果。', { glyph: 'roll' },
         )) return
         active = null
-        if (b.dataset.step) task = b.dataset.step
+        if (b.dataset.step) {
+          task = b.dataset.step
+          if (poetry) series = task === 'vary'
+        }
         else series = b.dataset.variation === 'series'
         $('#error').hidden = true
         draw()
@@ -533,7 +544,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       if (story) {
         checkOutline()
         review(readStory(parseAnswer(reply.value), story.count))
-      } else return finish(applyAnswer(d, reply.value, task))
+      } else return finish(applyAnswer(d, reply.value, task, undefined, seed?.focus))
     })
     const controls = get('.ai-actions')
     const status = get('.ai-status')
@@ -551,7 +562,18 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       active = null
       close()
     }
+    const local = get('[data-group-local]')
+    if (local) local.onclick = () => {
+      try {
+        review(null)
+      } catch (e) {
+        toast(e.message)
+      }
+    }
     function review(board) {
+      const manual = !board
+      if (poetry) board = poemBoard(d, story.count, board)
+      if (local) local.hidden = true
       active = job
       get('.ai-source').hidden = true
       get('.story-switch').hidden = true
@@ -559,21 +581,22 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
       config.hidden = true
       failure.hidden = true
       advanced.open = false
-      state.textContent = '分镜已就绪 · 点开每镜可修改'
+      state.textContent = poetry ? '组画已就绪 · 每幅均可修改' : '分镜已就绪 · 点开每镜可修改'
       if (!data.query) {
-        model.textContent = '外部模型'
+        model.textContent = manual ? '原诗分组 · 未调用模型' : '外部模型'
         info.textContent = '可复制整组提示词或继续生图'
       }
       dock.classList.add('ready')
-      dock.querySelector('span').textContent = '故事分镜 · 已就绪'
+      dock.querySelector('span').textContent = poetry ? '诗画组图 · 已就绪' : '故事分镜 · 已就绪'
       preview.hidden = false
       const source = storySource(d, story.outline)
       const read = storyEditor(preview, source, board, reply)
-      controls.innerHTML = button('discard', '重写故事') +
+      controls.innerHTML = button('discard', poetry ? '重新编排' : '重写故事') +
         button('apply', '下一步 · 确认生图', 'primary', 'next')
       action('discard').onclick = async () => {
         if (!await ask(
-          '重新编辑故事？', '重写故事', '当前分镜和对分镜的修改都会清空。', { glyph: 'story', danger: true },
+          poetry ? '重新编排组画？' : '重新编辑故事？', poetry ? '重新编排' : '重写故事',
+          '当前分镜和对分镜的修改都会清空。', { glyph: 'story', danger: true },
         )) return
         active = null
         $('#error').hidden = true
@@ -658,7 +681,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         let repaired
         const next = story ? readStory(parseAnswer(raw), story.count) : applyAnswer(d, raw, task, (fixed) => {
           repaired = fixed
-        })
+        }, seed?.focus)
         if (repaired) reply.value = repaired
         report({ phase: repaired ? '结果已就绪 · 已在本地补全 JSON 末尾括号' : '结果已就绪', ended: true })
         if (story) return review(next)
@@ -666,7 +689,7 @@ export function assistant(d, os, task, accept, preference, settings, openBoard, 
         preview.hidden = false
         dock.classList.add('ready')
         controls.innerHTML = button('discard', '放弃结果') +
-          button('apply', task === 'polish' ? '应用润色' : '应用配方', 'primary', 'check')
+          button('apply', task === 'poem' ? '应用画意' : task === 'polish' ? '应用润色' : '应用配方', 'primary', 'check')
         action('apply').onclick = () => {
           const name = get('#ai-title')
           if (!name) return finish(next, data.usage ?? {})
@@ -754,7 +777,7 @@ export function account(os, problem, lastSync, pending) {
         })
         if (counts) {
           message.textContent =
-            `校验通过 · 系列版本 ${counts.series}，历史 ${counts.history}，草稿 ${counts.draft}，AI 设置 ${counts.ai}，移除标记 ${counts.deleted}。`
+            `校验通过 · 系列版本 ${counts.series}，历史 ${counts.history}，草稿 ${counts.draft}，场景 ${counts.scene}，AI 设置 ${counts.ai}，移除标记 ${counts.deleted}。`
         }
       } catch (e) {
         message.textContent = '校验未完成 · ' + (key || 'OOD 索引') + ' · ' + (e.code || e.message)
@@ -790,6 +813,13 @@ export function conflict({ local, remote }, resolve) {
           : ''
       }</div>`
     }
+    if (row.kind === 'scene') {
+      const t = row.template
+      return `<div class="record-info"><strong>${title} · ${esc(row.name)}</strong><p>${sceneSummary(t)}</p>
+        <p>${sceneRules(t).map((r) => r.name + ' · ' + r.items.join('、')).join(' / ')}</p>
+        ${row.photo ? '<img width="80" src="' + row.photo + '" alt="风格参考">' : ''}
+        <details><summary>查看完整场景规则</summary>${esc(JSON.stringify(t, null, 2))}</details></div>`
+    }
     const d = row.recipe
     const excerpt = generate(d)
     return `<div class="record-info"><strong>${title} · ${esc(row.name || d.title)}</strong>
@@ -802,7 +832,7 @@ export function conflict({ local, remote }, resolve) {
   }
   const both = local.kind !== 'ai' && !local.deleted && !remote.deleted
   modal(
-    local.kind === 'ai'
+    local.kind === 'scene' ? '两台设备都改了创作场景' : local.kind === 'ai'
       ? '两台设备都改了 AI 设置'
       : local.kind === 'draft'
       ? '两台设备都改了草稿'
@@ -812,7 +842,7 @@ export function conflict({ local, remote }, resolve) {
     ${
       both
         ? '<p>保留两份会采用 OOD 版本，并把本机版本另存为' +
-          (local.kind === 'series' ? '新的系列版本' : '收藏的历史记录') + '。</p>'
+          (local.kind === 'scene' ? '独立的场景副本' : local.kind === 'series' ? '新的系列版本' : '收藏的历史记录') + '。</p>'
         : ''
     }
     ${

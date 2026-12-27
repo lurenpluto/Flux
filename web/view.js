@@ -1,3 +1,4 @@
+import { poemBoard, still } from './story.js'
 import { breakdown, usageLabel } from './usage.js'
 import { icon } from './icons.js'
 import { dimensions, formats, levels, scenes } from './catalog.js'
@@ -162,7 +163,7 @@ export function showFields(d, changes) {
     const text = d.fields[k].zh
     return `<div class="field ${changes.includes(k) ? 'changed' : ''}">
       <button class="edit-field" data-field="${k}" title="${esc(text)}" aria-label="编辑${name}">
-        <span class="field-label">${icon(k)}${k === 'story' ? (subject(d) ? '原文' : '故事 / 诗') : name}</span>
+        <span class="field-label">${icon(k)}${k === 'story' ? (subject(d) ? '原文' : '故事 / 诗') : k === 'scene' ? '画面场景' : name}</span>
         <span class="value">${esc(summary(text, k))}</span>${icon('down')}
       </button>
       ${small('roll', '从内置选项中更换' + name, 'roll', `data-key="${k}" ${lock ? 'disabled' : ''}`)}
@@ -191,7 +192,7 @@ export function showFields(d, changes) {
   }
 }
 
-export function showPrompt(d, negative, favorite) {
+export function showPrompt(d, negative, favorite, count = 1) {
   $('#formats').innerHTML = Object.entries(formats).map(([id, v]) =>
     `<button data-format="${id}" aria-pressed="${d.format === id}">${icon(id)}${v}</button>`
   ).join('')
@@ -214,11 +215,21 @@ export function showPrompt(d, negative, favorite) {
     }
     if (d.edits[scope(d)]) notices.push('已使用编辑版，变更配方后会重新组合')
   }
+  let text = generate(d, negative ? 'negative' : d.lang)
+  if (count > 1 && !negative) {
+    try {
+      const board = poemBoard(d, count)
+      text = board.shots.map((shot, i) => (i + 1) + ' · ' + shot.title + '\n' + still(d, board, shot)).join('\n\n')
+      notices.push('按原句排画 · 在「准备组画」中可修改每幅画或交给 AI 编排')
+    } catch (e) {
+      notices.push('当前为全诗底稿。' + e.message)
+    }
+  }
   $('#notice').hidden = !notices.length
   $('#notice').textContent = notices.join(' · ')
-  $('#prompt').textContent = generate(d, negative ? 'negative' : d.lang)
-  $('[data-act="edit"]').hidden = negative
-  $('[data-act="polish"]').hidden = negative
+  $('#prompt').textContent = text
+  $('[data-act="edit"]').hidden = negative || count > 1
+  $('[data-act="polish"]').hidden = negative || count > 1
   pressed($('[data-act="star"]'), favorite)
   $('[data-act="star"]').title = favorite ? '取消收藏' : '收藏当前版本'
 }

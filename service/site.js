@@ -16,7 +16,7 @@ export function website(status) {
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
     }
-    if (path === '/runtime.json') return Response.json({ version: '0.5.3', scheduler: status() }, { headers })
+    if (path === '/runtime.json') return Response.json({ version: '0.6.0', scheduler: status() }, { headers })
     const file = path === '/' ? 'index.html' : path.slice(1)
     const type = types[file.split('.').pop()]
     if (type && /^(?:scenes\/|sdk\/)?[a-zA-Z0-9_-]+\.[a-z]+$/.test(file)) {

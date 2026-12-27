@@ -1,3 +1,4 @@
+import { checkScene, isScene } from './scenes.js'
 import { dailyStore } from './daily.js'
 import { asImage, asVideo, checkSize, checkVideoSize, extensions, maxBytes, videoTypes } from './media.js'
 import { validateVideoInput } from './video.js'
@@ -9,7 +10,10 @@ const jobj = (id) => typeof id === 'string' && /^jobj:[a-f0-9]{64}$/.test(id)
 const prefix = 'entries/'
 const prefs = 'preferences/'
 const sharePrefs = 'share-preferences/'
+const scenePrefix = 'scenes/'
+const pinnedKey = (row, id) => (row.kind === 'scene' ? 'scene-versions/' : 'works/') + id
 const keyFor = (id) => {
+  if (isScene(id)) return scenePrefix + id
   const path = !isPreference(id) ? prefix : id.startsWith('ai-caption') ? sharePrefs : prefs
   return path + id
 }
@@ -60,6 +64,7 @@ function validatePicture(row) {
 }
 
 export function validate(row) {
+  if (row.kind === 'scene' || isScene(row.id)) return checkScene(row)
   if (row.kind === 'ai') {
     if (!isPreference(row.id) || row.deleted) throw Error('无效的 AI 设置标识')
     validateChoice(row.choice)
@@ -352,6 +357,10 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     const { id, kind, recipe, date, name, snapshot, star, parent, deleted } = validate(row)
     if (kind === 'ai') return encode({ schema: 'flux.ai.v1', id, kind, choice: row.choice })
     if (deleted) return encode({ schema: 'flux.deleted.v1', id, kind })
+    if (kind === 'scene') {
+      const asset = row.photo ? await upload(row.photo) : null
+      return encode({ schema: 'flux.scene.v1', id, kind, author, name, date, template: row.template, asset })
+    }
     const { photo, ...content } = recipe
     const asset = photo ? await upload(photo) : null
     const data = { id, kind, recipe: content, asset, parent: parent ?? null }
@@ -394,6 +403,14 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       return validate({ id, kind, choice: doc.choice, rev })
     }
     if (schema === 'flux.deleted.v1') return validate({ id, kind, rev, deleted: true })
+    if (isScene(id) || kind === 'scene') {
+      if (kind !== 'scene' || schema !== 'flux.scene.v1' || doc.author?.app !== app ||
+        doc.author.user !== user || doc.author.zone !== author.zone || asset === undefined) {
+        throw Error('场景版本或来源无效，请检查 OOD')
+      }
+      const photo = asset === null ? '' : await download(asset)
+      return checkScene({ id, kind, rev, date, name, author: doc.author, template: doc.template, photo })
+    }
     const rendered = kind === 'series' && ['flux.picture.v1', 'flux.video.v1'].includes(schema)
     if (!rendered && schema !== (kind === 'series' ? 'flux.work.v1' : 'flux.state.v1')) {
       throw Error('不能读取此对象版本，请更新 Flux')
@@ -439,7 +456,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
         marker = list.next_start_after
       } while (marker)
     }
-    await Promise.all([scan(prefix), scan(prefs), scan(sharePrefs)])
+    await Promise.all([scan(prefix), scan(prefs), scan(sharePrefs), scan(scenePrefix)])
     return entries
   }
   async function write(row, payload, base) {
@@ -452,10 +469,10 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       ...(base ? { if_version: base.version } : { if_none_match: '*' }),
     }
     const ops = [op]
-    if (row.kind === 'series' && !row.deleted) {
-      const key = 'works/' + obj_id
+    if (['series', 'scene'].includes(row.kind) && !row.deleted) {
+      const key = pinnedKey(row, obj_id)
       const binding = await known(objects, key)
-      if (binding && binding.obj_id !== obj_id) throw Error('不可变作品引用不匹配')
+      if (binding && binding.obj_id !== obj_id) throw Error('不可变对象引用不匹配')
       if (!binding) ops.push({ op: 'put', key, obj_id, if_none_match: '*' })
     }
     const [result] = await call('batch', objects, ops)
@@ -463,14 +480,14 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
   }
   async function audit(report = () => true) {
     const entries = await heads()
-    const counts = { series: 0, history: 0, draft: 0, deleted: 0, ai: 0 }
+    const counts = { series: 0, history: 0, draft: 0, deleted: 0, ai: 0, scene: 0 }
     for (const [id, rev] of entries) {
       if (!report(id, entries.size)) return
       const row = await read(id, rev)
-      if (row.kind === 'series' && !row.deleted) {
+      if (['series', 'scene'].includes(row.kind) && !row.deleted) {
         if (row.picture || row.video) await original(row.file)
-        const pinned = await known(objects, 'works/' + rev.obj_id)
-        if (pinned?.obj_id !== rev.obj_id) throw Error('缺少作品的独立绑定')
+        const pinned = await known(objects, pinnedKey(row, rev.obj_id))
+        if (pinned?.obj_id !== rev.obj_id) throw Error('缺少作品或场景的独立绑定')
       }
       counts[row.deleted ? 'deleted' : row.kind]++
     }

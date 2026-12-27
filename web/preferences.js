@@ -25,7 +25,7 @@ export const stages = {
   captionVision: { title: '分享文案 · 看图', icon: 'image', logical: 'llm.vision', hint: '看所选作品的缩略图写文案，可以同时参考生图提示词。' },
 }
 export const apiType = (stage) => /^(image|video)\./.test(stages[stage].logical) ? stages[stage].logical : 'llm'
-export const stageFor = (task, picture) => task === 'analyze' ? (picture ? 'vision' : 'idea') : task
+export const stageFor = (task, picture) => task === 'poem' ? 'idea' : task === 'analyze' ? (picture ? 'vision' : 'idea') : task
 export const initial = () => ({ mode: 'system', policy: {} })
 export const isPreference = (id) =>
   typeof id === 'string' && id.startsWith('ai-') && Object.hasOwn(stages, id.slice(3))

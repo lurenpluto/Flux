@@ -291,7 +291,8 @@ test('0.2.0 任务可从旧进度继续，只为新请求更新模型和 Skill�
   assert.equal(artwork(batch, waiting, result).picture.skill, '新手册')
   assert.doesNotMatch(waiting.prompt, /大片天空/)
   assert.match(waiting.prompt, /保留构图/)
-  assert.throws(() => restoreBatch({ ...old, schema: 4 }), /更新 Flux/)
+  assert.throws(() => restoreBatch({ ...old, schema: 4 }), /缺少原文/)
+  assert.throws(() => restoreBatch({ ...old, schema: 5 }), /更新 Flux/)
 })
 
 test('只有 AICC 对象 ID 的回执与任务一起持久化，下载中断后直接取回，无需再查询任务或提交', async () => {

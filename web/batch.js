@@ -1,4 +1,4 @@
-import { generate, restore, scope, source } from './recipe.js'
+import { generate, restore, scope, source, subject } from './recipe.js'
 import { validateChoice } from './preferences.js'
 import { readStory, shotRecipe, still } from './story.js'
 
@@ -40,7 +40,7 @@ export function framePrompts(d, base, notes, skill, board) {
     : notes.map((note) => paintPrompt(d, base, note, skill))
 }
 
-export function plan(d, { name, base, notes, choice, parent, negative, board }) {
+export function plan(d, { name, base, notes, choice, parent, negative, board, scene = false }) {
   const recipe = structuredClone(restore(d))
   validateChoice(choice)
   if (!name.trim() || name.trim().length > 48) throw Error('请输入 1 到 48 字的系列名称')
@@ -54,7 +54,8 @@ export function plan(d, { name, base, notes, choice, parent, negative, board }) 
     return { id: crypto.randomUUID(), key: crypto.randomUUID(), positive, prompt, sent: false, done: false }
   })
   return {
-    ...(board ? { schema: 3, board } : { schema: 2 }),
+    schema: scene ? 4 : board ? 3 : 2,
+    ...(board ? { board } : {}),
     id: crypto.randomUUID(),
     name: name.trim(),
     recipe: board ? recipe : { ...recipe, title: name.trim() },
@@ -66,17 +67,18 @@ export function plan(d, { name, base, notes, choice, parent, negative, board }) 
 }
 
 export function restoreBatch(batch) {
-  if (![1, 2, 3].includes(batch.schema)) throw Error('无法读取本机生图任务，请更新 Flux')
+  if (![1, 2, 3, 4].includes(batch.schema)) throw Error('无法读取本机生图任务，请更新 Flux')
   validateChoice(batch.choice)
   for (const item of batch.items) if (item.choice) validateChoice(item.choice)
-  if (batch.schema === 3) {
+  if (batch.schema === 4 && !subject(restore(batch.recipe))) throw Error('本机场景生图任务缺少原文')
+  if (batch.schema === 3 || batch.schema === 4 && batch.board) {
     const board = readStory(batch.board, batch.items.length)
     if (batch.items.some((item, i) => item.positive !== still(batch.recipe, board, board.shots[i]))) {
       throw Error('本机分镜与生图任务不匹配')
     }
     return { ...batch, board }
   }
-  return { ...batch, schema: 2 }
+  return batch.schema === 4 ? batch : { ...batch, schema: 2 }
 }
 
 export function prepareFrame(batch, item, choice) {

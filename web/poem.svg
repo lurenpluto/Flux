@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 345">
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#91a8a2" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#f9f5ec" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="wash" x="-5%" y="-10%" width="110%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".028 .08" numOctaves="3" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="24"/>
+    </filter>
+  </defs>
+  <circle cx="532" cy="104" r="32" fill="#ea8059" opacity=".54"/>
+  <g filter="url(#wash)">
+    <path fill="url(#ink)" d="M-12 115 32 153 76 127 203 233 260 229 389 260 430 221 492 200 595 68 627 99 679 81V338H-10Z"/>
+    <path fill="url(#ink)" d="M-7 80 51 143 97 170 122 214 232 255 290 298 422 287 542 214 590 174 636 162 679 139V350H-8Z"/>
+    <path fill="#718f87" opacity=".18" d="M-18 190 31 180 112 262 168 276 231 321 425 337 516 287 563 282 677 199V370H-18Z"/>
+    <path fill="#617d76" opacity=".18" d="M-12 256 104 315 268 355 517 333 598 292 676 257V366H-12Z"/>
+  </g>
+  <path fill="none" stroke="#9f8a72" stroke-linecap="round" stroke-width="1.8" d="M464 100q7-4 13 3 1-9 11-10m-39 24q6-3 10 2 1-7 8-8m20 7q4-1 7 2 2-4 5-4"/>
+</svg>

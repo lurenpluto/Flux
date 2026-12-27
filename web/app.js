@@ -1,3 +1,4 @@
+import { poetryUI } from './poetry-ui.js'
 import { dailyUI } from './daily-ui.js'
 import { aspects, scenes } from './catalog.js'
 import { needsScene, restore, start, vary, visible } from './recipe.js'
@@ -17,7 +18,7 @@ let library, records = [], parent = null, busy = false, again = false, timer, pr
 const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
-let painter, films, daily
+let painter, films, daily, poetry
 const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
 const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
@@ -25,6 +26,7 @@ const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
 const preparation = new WeakMap()
 function inherit(next, from = d, usage) {
+  poetry?.remember(from, next)
   const chain = preparation.get(from) ?? []
   preparation.set(next, usage ? [...chain, usage] : chain)
   return next
@@ -61,8 +63,12 @@ function status() {
   el.title = os.user + ' · ' + title
   el.replaceChildren(document.createElement('span'), title)
 }
+function refreshPrompt() {
+  showPrompt(d, negative, !!historyRow()?.star, poetry?.session(d)?.count)
+}
 function refresh(row) {
   records = library.records
+  $('#scene-total').textContent = library.scenes.length || ''
   painter?.refresh()
   if (row?.id === 'draft' && library.rows.get('draft')?.recipe === row.recipe) {
     d = row.recipe
@@ -76,7 +82,7 @@ function refresh(row) {
   if (tab === 'history' || tab === 'series') {
     if (series && !records.some((r) => r.kind === 'series' && r.name === series)) series = ''
     showLibrary(tab, records, series, filter, os.user, os.usage)
-  } else if (tab === 'studio') showPrompt(d, negative, !!historyRow()?.star)
+  } else if (tab === 'studio') refreshPrompt()
 }
 function schedule(delay = 550) {
   if (!os.remote || !library || library.error || library.waiting) return
@@ -180,7 +186,8 @@ function render(changes = []) {
   $('[data-act="redo"]').disabled = !redo.length
   showPicture(d)
   showFields(d, changes)
-  showPrompt(d, negative, !!historyRow()?.star)
+  refreshPrompt()
+  poetry.render(d, snapshot)
   const previous = $('.insight')
   previous?.remove()
   if (d.insight) {
@@ -230,6 +237,7 @@ function travel(stack, opposite) {
   update(last.d, false, false, last.snapshot, last.parent)
 }
 function tweak(patch) {
+  if (poetry.session(d)) return update(inherit({ ...d, ...patch }))
   d = inherit({ ...d, ...patch })
   snapshot = ''
   draft()
@@ -274,7 +282,7 @@ function toggleStar(row) {
   notifySaved(row)
   if (tab === 'studio') {
     draft()
-    showPrompt(d, negative, row.star)
+    refreshPrompt()
     ui.toast(row.star ? '已收藏到历史记录' : '已取消收藏')
   } else showLibrary(tab, records, series, filter, os.user, os.usage)
 }
@@ -339,6 +347,12 @@ function settings(stage = 'vision', after) {
 }
 function modalTask(task, seed) {
   const original = d, origin = parent
+  const scene = poetry.session(d)
+  const routes = poetry.routes(d)
+  if (scene) {
+    seed = { count: scene.count > 1 ? scene.count : undefined, name: d.title, ...seed, poetry: true, focus: poetry.focus(d) }
+    if (task === 'vary' && !seed.count) task = 'polish'
+  }
   ui.assistant(
     d,
     os,
@@ -354,9 +368,11 @@ function modalTask(task, seed) {
       update(inherit(next, original, usage), true, true, '', origin)
       return true
     },
-    preference,
-    settings,
+    routes?.preference ?? preference,
+    routes?.settings ?? settings,
     (recipe, story, usage) => {
+      if (routes) story.routes = routes
+      if (scene) story.poetry = true
       if (!painter) throw Error('生图面板不可用，请先复制分镜提示词')
       const applied = preparation.get(original) ?? []
       painter.open(recipe, origin, story.options.name || story.board.title,
@@ -384,7 +400,7 @@ const actions = {
     share(id ? byId(id)?.name : series, id ? [id] : undefined)
   },
   film: () => films.open(tab === 'series' ? { series } : { recipe: d, parent }),
-  paint: () => painter.open(d, parent, d.title, preparation.get(d)),
+  paint: () => poetry.session(d)?.count > 1 ? modalTask('vary') : painter.open(d, parent, d.title, preparation.get(d)),
   settings: () => settings(),
   studio: () => navigate('studio'),
   gallery: () => navigate('gallery'),
@@ -400,7 +416,7 @@ const actions = {
   save: () => ui.seriesName(d.title, records, 'save', save),
   target: () => ui.seriesName(d.title, records, 'target', (name) => nameDraft(d, name)),
   rename: () => ui.seriesName(series, records, 'rename', rename),
-  roll: (b) => update(inherit(vary(d, b.dataset.key))),
+  roll: (b) => update(inherit((poetry.session(d) ? poetry.roll : vary)(d, b.dataset.key))),
   lock: (b) => {
     const k = b.dataset.key
     const locks = d.locks.includes(k) ? d.locks.filter((v) => v !== k) : [...d.locks, k]
@@ -449,13 +465,14 @@ async function handle(b) {
   const { act, tab: next, field, format, level, lang, scene, color, open, series: name } = b.dataset
   if (next) navigate(next)
   else if (scene) choose(scenes.find((s) => s.id === scene))
+  else if (field === 'story' && poetry.session(d)) poetry.start(null, true, true)
   else if (field) ui.field(d, field, (n) => update(inherit(n)))
   else if (format) tweak({ format })
   else if (level) tweak({ level: Number(level) })
   else if (lang) {
     negative = lang === 'negative'
     if (!negative && lang !== d.lang) tweak({ lang })
-    else showPrompt(d, negative, historyRow()?.star)
+    else refreshPrompt()
   } else if (color) {
     await ui.copy(color)
     ui.toast('已复制 ' + color)
@@ -504,8 +521,21 @@ async function boot() {
     problem = e.message
     ui.toast('本机存档不可用，当前为临时会话，请导出创作包')
   }
+  poetry = poetryUI({
+    os, library, preference, current: () => d,
+    apply: (next) => update(next, true, true, '', null),
+    change: (next) => update(inherit(next)),
+    saved: () => {
+      refresh()
+      status()
+      schedule(0)
+    },
+    sync: syncDialog,
+  })
+  poetry.restoreSession(d, snapshot)
   try {
     painter = await renderer({
+      routes: poetry.routes,
       os,
       db,
       library,

@@ -7,6 +7,7 @@ import { serve } from '../scripts/serve.mjs'
 import { shareUI } from './share-ui.mjs'
 import { videoUI } from './video-ui.mjs'
 import { paintUI } from './paint-ui.mjs'
+import { poetrySync } from './poetry-ui.mjs'
 import { storyUI } from './story-ui.mjs'
 import { settingsUI } from './settings-ui.mjs'
 import { start } from '../web/recipe.js'
@@ -64,7 +65,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.5.3',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.0',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -330,6 +331,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     await storyUI(a, b)
     await shareUI(a, scope)
     const large = await videoUI(a, b)
+    await poetrySync(device, origin)
     assert.deepEqual(errors, [])
     return large
   } finally {

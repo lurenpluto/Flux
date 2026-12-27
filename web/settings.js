@@ -33,24 +33,31 @@ const modeNames = { system: '跟随系统', group: '策略组', model: '指定�
 const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
 const option = (label, value) => new Option(label, String(value))
 
-export function openSettings(os, first, read, commit, onSaved, planStages) {
+export function openSettings(os, first, read, commit, onSaved, planStages, scope = '计划') {
   const dialog = $('#settings')
   const get = (s) => dialog.querySelector(s)
   const keys = planStages ?? Object.keys(stages)
+  const stageInfo = (k) => {
+    if (scope === '场景' && k === 'idea') return { ...stages[k], title: '解诗', hint: '理解原诗意象、时令和情感，设计画面。' }
+    if (scope === '场景' && k === 'vary') return { ...stages[k], title: '编排组画', hint: '按原文顺序为每幅画安排景物、视角与构图。' }
+    return stages[k]
+  }
+  const hint = scope === '本组' ? '仅调整本组后续请求，保留场景和全局设置'
+    : scope === '场景' ? '仅调整当前场景，不修改全局设置' : '仅用于此计划，保存计划后生效'
   const saved = Object.fromEntries(keys.map((k) => [k, read(k)]))
   const draft = structuredClone(saved)
   const options = Object.fromEntries(keys.map((k) => [k, {}]))
   const edits = () => keys.filter((k) => changed(saved[k], draft[k]))
   let stage = first, saving = false
   dialog.innerHTML = `
-    <div class="line pref-head"><h2 id="settings-title">${icon('settings')} ${planStages ? '此计划的 AI 设置' : 'AI 设置'}</h2>
+    <div class="line pref-head"><h2 id="settings-title">${icon('settings')} ${planStages ? (scope === '本组' ? '本组' : '此' + scope) + '的 AI 设置' : 'AI 设置'}</h2>
       <button class="icon" data-dismiss aria-label="关闭设置">${icon('x')}</button></div>
     <div class="pref-layout">
       <aside class="pref-nav" aria-label="创作步骤">
         ${
     keys.map((k) =>
       `<button data-phase="${k}">${icon(stages[k].icon)}<span>${
-        stages[k].title
+        stageInfo(k).title
       }<small></small></span></button>`
     ).join('')
   }
@@ -62,9 +69,9 @@ export function openSettings(os, first, read, commit, onSaved, planStages) {
     </div>
     <div class="pref-bottom">
       <div id="pref-error" role="alert" hidden></div>
-      <div class="line"><small>${planStages ? '仅用于此计划，保存计划后生效' : os.user ? '设置随账号同步到 OOD' : '设置仅保存在此浏览器'}</small>
+      <div class="line"><small>${planStages ? hint : os.user ? '设置随账号同步到 OOD' : '设置仅保存在此浏览器'}</small>
       <div class="group">
-        <button data-dismiss class="btn">取消</button><button id="pref-save" class="btn primary">${planStages ? '应用到计划' : '保存设置'}</button>
+        <button data-dismiss class="btn">取消</button><button id="pref-save" class="btn primary">${planStages ? '应用到' + scope : '保存设置'}</button>
       </div></div>
     </div>`
   const error = get('#pref-error')
@@ -96,7 +103,7 @@ export function openSettings(os, first, read, commit, onSaved, planStages) {
         ? '质量优先'
         : modeNames[mode]
       b.title = describe(draft[k])
-      mobile.options[keys.indexOf(k)].textContent = stages[k].title +
+      mobile.options[keys.indexOf(k)].textContent = stageInfo(k).title +
         (dirty.includes(k) ? ' · 已修改' : '')
     }
     mobile.value = stage
@@ -117,13 +124,13 @@ export function openSettings(os, first, read, commit, onSaved, planStages) {
   for (const b of dialog.querySelectorAll('[data-dismiss]')) b.onclick = dismiss
   for (const b of buttons) {
     const k = b.dataset.phase
-    mobile.add(option(stages[k].title, k))
+    mobile.add(option(stageInfo(k).title, k))
     b.onclick = () => select(k)
   }
   mobile.onchange = () => select(mobile.value)
   function select(k) {
     stage = k
-    const meta = stages[k]
+    const meta = stageInfo(k)
     const panel = get('#step-editor')
     panel.innerHTML = `
       <div class="pref-intro">
