@@ -1,3 +1,4 @@
+import { openCard } from './card-ui.js'
 import { poetryUI } from './poetry-ui.js'
 import { dailyUI } from './daily-ui.js'
 import { aspects, scenes } from './catalog.js'
@@ -20,7 +21,8 @@ const popup = $('#popup')
 const settingsDialog = $('#settings')
 let painter, films, daily, poetry
 const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
-const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open
+const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open ||
+  $('#poem-card').open || $('#poem-book').open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
 const byId = (id) => records.find((r) => r.id === id)
 const historyRow = () => byId(snapshot)
@@ -381,11 +383,19 @@ function modalTask(task, seed) {
     seed,
   )
 }
+function saved() {
+  refresh()
+  status()
+  schedule(0)
+}
+function card(input) {
+  openCard({ os, library, preference, settings, saved, ...input })
+}
 function showWork(r) {
   ui.artwork(r, os, () => {
     if ($('#paint').open) $('#paint').close()
     update({ ...r.recipe, title: r.name }, true, true, '', r.rev?.obj_id ?? null)
-  })
+  }, (original) => card({ recipe: r.recipe, row: r, original }))
 }
 function share(name, ids, initialCaption) {
   if (!os.share || !library) return ui.toast('请登录 BuckyOS 后分享已同步的原图')
@@ -522,14 +532,10 @@ async function boot() {
     ui.toast('本机存档不可用，当前为临时会话，请导出创作包')
   }
   poetry = poetryUI({
-    os, library, preference, current: () => d,
+    os, library, preference, settings, current: () => d,
     apply: (next) => update(next, true, true, '', null),
     change: (next) => update(inherit(next)),
-    saved: () => {
-      refresh()
-      status()
-      schedule(0)
-    },
+    saved, card,
     sync: syncDialog,
   })
   poetry.restoreSession(d, snapshot)
@@ -579,7 +585,7 @@ async function boot() {
     else schedule(0)
     for (const event of ['online', 'focus']) globalThis.addEventListener(event, () => schedule(60))
     document.addEventListener('visibilitychange', () => schedule(0))
-    for (const el of [settingsDialog, popup]) el.addEventListener('close', () => schedule(200))
+    for (const el of [settingsDialog, popup, $('#poem-book'), $('#poem-card')]) el.addEventListener('close', () => schedule(200))
     setInterval(() => {
       if (!document.hidden && !busy) schedule(0)
     }, 20000)

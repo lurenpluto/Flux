@@ -327,7 +327,7 @@ export async function database(scope = 'local') {
   }
 }
 
-function raster(img, edge) {
+export function raster(img, edge) {
   const scale = Math.min(1, edge / Math.max(img.width, img.height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(img.width * scale))
@@ -338,7 +338,7 @@ function raster(img, edge) {
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
   return canvas
 }
-async function imageData(url, edge) {
+export async function imageData(url, edge) {
   const img = new Image()
   img.src = url
   await img.decode()

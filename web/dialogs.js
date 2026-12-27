@@ -937,7 +937,7 @@ export function pickup(os, painter) {
   }
 }
 
-export function artwork(row, os, apply) {
+export function artwork(row, os, apply, makeCard) {
   const p = row.picture
   const video = row.recipe.edits[scope({ ...row.recipe, format: 'video' })]
   const name = row.name + (p.total > 1 ? ' · ' + p.index + ' / ' + p.total : '')
@@ -947,18 +947,19 @@ export function artwork(row, os, apply) {
     <div class="art-layout">
       <div class="art-view"><img src="${row.cover}" alt="${esc(name)}"></div>
       <section class="art-info">
-        <h3>${esc(row.recipe.title)}</h3>
+        <h3>${esc(row.card?.title || row.recipe.title)}</h3>
         <p>${p.width} × ${p.height} · ${esc(extensions[p.mime].toUpperCase())} · ${
-      row.recipe.ref ? '参考图生图' : '文字生图'
+      row.card ? '诗词卡片 · 本机排版' : row.recipe.ref ? '参考图生图' : '文字生图'
     }</p>
         <p id="art-state" role="status">正在读取原图…</p>
         <section class="usage-panel" hidden></section>
         <dl class="ai-fields">
-          <dt>模型</dt><dd>${esc(p.actual || (p.selected ? '预选 · ' + p.selected : '未收到实际模型名'))}</dd>
+          ${row.card ? '<dt>作者</dt><dd>' + esc(row.card.author || '未题') + '</dd>' :
+            '<dt>模型</dt><dd>' + esc(p.actual || (p.selected ? '预选 · ' + p.selected : '未收到实际模型名')) + '</dd>'}
           ${p.skill ? `<dt>Skill</dt><dd>${esc(p.skill)}</dd>` : ''}
           <dt>创建</dt><dd>${new Date(row.date).toLocaleString('zh-CN')}</dd>
         </dl>
-        <div class="line"><strong>生成提示词</strong>${button('copy-used', '复制', 'small', 'copy')}</div>
+        <div class="line"><strong>${row.card ? '诗卡题字' : '生成提示词'}</strong>${button('copy-used', '复制', 'small', 'copy')}</div>
         <p class="art-prompt">${esc(p.prompt)}</p>
         ${video ? `<details class="shot-video"><summary>短视频提示词 · 8 秒</summary>
           <p>${esc(video)}</p>${button('copy-motion', '复制视频提示词', 'small', 'copy')}</details>` : ''}
@@ -971,7 +972,7 @@ export function artwork(row, os, apply) {
     }
         </dl></details>
         <details><summary>来源与对象 ID</summary>
-          <div class="record-info">任务 ID<code>${esc(p.taskId || '未回报')}</code>
+          <div class="record-info">${row.card ? '' : '任务 ID<code>' + esc(p.taskId || '未回报') + '</code>'}
           作品 ID<code>${esc(row.rev?.obj_id || '待同步')}</code>
           原图 ID<code>${esc(row.file?.obj_id || '待同步')}</code>
           ${row.parent ? '源作品 ID<code>' + esc(row.parent) + '</code>' : ''}</div>
@@ -981,13 +982,16 @@ export function artwork(row, os, apply) {
     ${
       footer(
         button('share', '分享到 HomeStation', '', 'share') +
-        button('original', '下载原图', '', 'out') + button('reuse', '用配方继续创作', 'primary', 'studio'),
+        button('original', '下载原图', '', 'out') +
+        button('make-card', row.card ? '重新排版' : '做诗卡', '', 'type') + button('reuse', '用配方继续创作', 'primary', 'studio'),
       )
     }`,
   )
   dialog.className = 'art-dialog'
   $('#body [data-act="share"]').dataset.id = row.id
   showUsage($('.art-info .usage-panel'), os.usage, [row])
+  const cardButton = $('[data-act="make-card"]')
+  cardButton.disabled = true
   const img = $('.art-view img'), state = $('#art-state'), save = $('[data-act="original"]')
   let url
   const release = () => {
@@ -1001,8 +1005,10 @@ export function artwork(row, os, apply) {
       const blob = row.original ?? await os.remote.original(row.file)
       if (!dialog.open || !img.isConnected) return
       url = URL.createObjectURL(blob)
+      cardButton.onclick = () => makeCard(blob)
+      cardButton.disabled = false
       img.src = url
-      state.textContent = row.original ? '本机原图 · 等待同步' : 'OOD 原图 · 校验通过'
+      state.textContent = row.original ? (os.remote ? '本机原图 · 等待同步' : '本机原图') : 'OOD 原图 · 校验通过'
       save.onclick = () => download(url, row.name + '-' + p.index + '.' + extensions[p.mime])
       save.innerHTML = icon('out') + '下载原图'
     } catch {

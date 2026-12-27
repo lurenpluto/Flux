@@ -1,4 +1,4 @@
-# Flux 0.6.0 的对象与跨设备同步
+# Flux 0.6.1 的对象与跨设备同步
 
 ## 真实的数据边界
 
@@ -14,13 +14,14 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 | --- | --- | --- |
 | `objects/scenes/scene-<uuid>` | `flux.scene.v1` 或 `flux.deleted.v1` | 独立的创作场景，可按版本更新 |
 | `objects/scene-versions/<jobj:…>` | `flux.scene.v1` | 场景版本的不可变绑定 |
+| `objects/cards/<uuid>` | `flux.card.v1` 或 `flux.deleted.v1` | 诗卡的独立索引，更新与删除使用版本条件 |
 | `objects/entries/<uuid>` | `flux.work.v1`、`flux.picture.v1`、`flux.video.v1`、`flux.state.v1` 或 `flux.deleted.v1` | 每条系列版本或历史记录独立更新，保留删除标记 |
 | `objects/daily/plans/<uuid>` | 普通计划 `flux.plan.v2`、连载计划 `flux.plan.v3`，兼读 `flux.plan.v1` | 固定来源版本、计划状态、排期、创作要求、各步模型与 Skill 选择、文案要点及自动发布范围 |
 | `objects/daily/runs/<计划 UUID>/<YYYY-MM-DD>` | 普通记录 `flux.run.v3`、连载记录 `flux.run.v4`，兼读 `flux.run.v1` 和 `flux.run.v2` | 创作设置快照、当地日期、执行历史、请求幂等键、任务、近期摘要、图片对象 ID、提示词、临时模型、文案、原图路径、发布和通知结果 |
 | `objects/entries/draft` | `flux.state.v1` | 当前账号共用一份可继续编辑的草稿 |
 | `objects/preferences/ai-<stage>` | `flux.ai.v1` | 原有步骤的模型、策略和 Skill 副本 |
 | `objects/share-preferences/ai-caption` 和 `objects/share-preferences/ai-captionVision` | `flux.ai.v1` | 分别对应分享文案的纯文字和看图设置 |
-| `objects/works/<jobj:…>` | `flux.work.v1`、`flux.picture.v1` 或 `flux.video.v1` | 按作品对象 ID 单独绑定，移除列表项后仍可保留来源 |
+| `objects/works/<jobj:…>` | `flux.work.v1`、`flux.picture.v1`、`flux.card.v1` 或 `flux.video.v1` | 按作品对象 ID 单独绑定，移除列表项后仍可保留来源 |
 | `series/media/v1/images/<sha256>.jpg` | 原生 FileObject | 上传参考图最长边 1440 像素，作品缩略图最长边 512 像素。引用里有 `obj_id`、字节长度和 SHA-256 |
 | `assets/Pictures/<系列>/<YYYY-MM>/<YYYY-MM-DD>_<uuid>.<ext>` | 同一原生 FileObject 的附加绑定 | 在系统文件管理器按系列和月份查找原图 |
 | `series/media/v1/renders/<sha256>.<ext>` | 原生 FileObject | 模型原始文件，扩展名由内容确定，单张最大 32 MiB |
@@ -35,6 +36,9 @@ Flux 以同一 Zone 中登录账号的应用桶为准。浏览器缓存已同步
 
 - `flux.work.v1` 包含记录 UUID、系列名、创建时间、创建会话所属的应用、Zone 和用户、配方、可选素材引用、可选的父作品 ID，以及保存时三个媒介的中英文提示词。系列按名称分组，同名保存只新增版本。由已同步的系列版本打开创作时，后续衍生保留其对象 ID，新选素材或导入普通配方会重置来源。内置参考图按场景 ID 从安装包取得。旧记录、未同步的源作品和外部导入没有可靠父 ID 时留空。
 - `flux.picture.v1` 是生成图片的独立作品对象，沿用普通作品的配方、提示词、来源、作者和系列信息。`picture` 包含组 ID、序号、总张数、像素尺寸、格式、完整正向与负面提示词、Skill 名称、预选模型、实际模型和任务 ID。未回报的模型与任务 ID 留空。`cover` 指向缩略图，`file` 包含原图对象 ID、字节数、MIME 和 SHA-256。每张图可以单独保存、取回或移除，重试不会打乱原分镜顺序。
+- `flux.card.v1` 表示本机排版的诗卡。采用系列作品的 UUID、作者、配方、来源、系列名和创建时间。成品为 `file` 指向的 PNG，`cover` 指向 JPEG 预览。沿用图片展示字段 `picture`，其中 `prompt` 记录选用的题字与落款，模型、任务 ID 与 Skill 为空，排版不计为 AI 生图。若从已同步作品进入，`parent` 记录该作品版本。重排始终新增作品。
+- 诗卡的 `card` 保存完整诗文、诗题、作者、按原文排序的选句下标、版式、画幅、行文、字体、字号、行距、标点、墨色、衬色、题字坐标、底图取景、个人落款、日期、印文及其样式、大小和位置。`base` 单独引用无字底图的 FileObject，内置山水笺为 `null`。底图按内容去重，打开重排时核验绑定和摘要。本机离线保存时先留存 Blob，已同步后只保留远端文件引用。成品按普通图片规则归档和分享，底图与排版不随 HomeStation 发帖传出。
+- 诗卡与普通作品共用系列列表，旧设备的 OOD 作品索引不包含新类型。各设备升级至 0.6.1 后再合并管理或改名。内置诗词库随安装包分发。选诗偏好、模型推荐与未保存的排版只在当前界面使用，既有 AI 设置和个人场景格式不变。
 - `flux.video.v1` 是独立的视频作品。与图片共用 `file`、`cover`、作者和配方结构。`video` 保存生成模式、逐镜来源、全片要求、最终提示词、时长、画幅、短边、声音、是否使用压缩副本、调度选择、Skill 名称、任务 ID、实际模型及可用的计量回执。记录浏览器解码得到的真实尺寸和时长，播放时展示请求时长和实际时长。`video.shots` 按提交顺序保存图片记录 UUID、作品 ID、文件 ID、场景、运镜和提示时间。使用系列选片时，`parent` 指向第一镜作品 ID。点「继续创作」要求原图和源作品版本仍一致。
 - `flux.state.v1` 保存完整配方和素材引用。草稿含当前历史快照 ID，历史含时间和收藏状态。普通历史保留最近 30 条，当前快照、待同步项和待处理冲突受到保护。收藏单独保留。
 - `flux.ai.v1` 使用 `kind=ai`、`id=ai-<stage>` 和 `choice`。每个步骤单独绑定，原有 stage 取 vision、idea、vary、polish、render、remix 或 video。0.3.2 的 caption 和 captionVision 使用独立键前缀，避免旧版设备把新增设置判为原索引损坏，同步和冲突处理沿用原有逻辑。选择包括模式 system、group 或 model，按需带组的 ID、版本与名称或精确模型名，策略只允许 profile、local_only 和 no_fallback。手册只保存名称与正文。恢复默认会写入一条新的系统模式记录。AI 设置对象与历史、系列分开保存。图片和视频作品为保留实际输入，在完整提示词中包含本次使用的 Skill 正文。旧版普通配方对象格式不变。手册副本会进入个人 OOD 的内容寻址对象，覆盖设置不保证清除旧对象，勿存入凭证。
@@ -94,7 +98,7 @@ NFS 在 `cyfs:///home/<user>/Apps/Flux/assets/` 下显示 `Pictures` 和 `Videos
 
 ### 手动分享
 
-手动分享沿用 `flux.picture.v1` 和原图 `cyfile`，不增加素材桶或长期授权。Flux 不将选片、补充要求和候选文案写入系列或 OOD 设置。其他设备同步后也能从系列里选片。作品或素材处于未同步、冲突或绑定不一致状态时会中止分享。
+手动分享使用 `flux.picture.v1` 或 `flux.card.v1` 的成品 `cyfile`，不增加素材桶或长期授权。Flux 不将选片、补充要求和候选文案写入系列或 OOD 设置。其他设备同步后也能从系列里选片。作品或素材处于未同步、冲突或绑定不一致状态时会中止分享。
 
 1. 确认登录账号和 Zone，核对 `objects/entries/<uuid>` 的作品 ID 与选片时一致，再检查原图绑定、对象 ID 和大小。不同作品引用同一原图时，依次检查作品，每个原图只登记一次。
 2. 使用 Flux 会话调用 HomeStation 的 `object.register({objId})`，传入原图的 `cyfile`。HomeStation 以调用者身份核实 NDM 读权限，检查依赖是否完整，返回文件对象。Flux 核对 ID、类型和大小，无需把整张图片重新传一遍。

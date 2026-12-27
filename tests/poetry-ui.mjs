@@ -141,6 +141,15 @@ export async function poetrySync(device, origin) {
     globalThis.renders = []
     globalThis.modelRpc = (method, request) => {
       if (method === 'route.resolve') return {selected_exact_model:'brush@studio',enabled_capabilities:['json_schema']}
+      if (method === 'models.list') return { models: [{
+        exact_model:'lumen-vision:reasoning-high@studio', api_types:['llm'], capabilities:{ vision:true, json_schema:true },
+      }] }
+      if (request.response_format?.json_schema?.name === 'flux_poems') {
+        globalThis.suggestion = request
+        const picks = [{id:'fake', reason:'不能出现'}, {id:'shanxing', reason:'沿山径留白，点染霜叶。'}]
+        return {status:'succeeded', usage:{total_tokens:512}, route_trace:{final_model:request.exact_model || 'brush@studio'},
+          message:{content:[{type:'text', text:JSON.stringify({picks})}]}}
+      }
       if (method === 'helper.llm_chat') {
         const n = globalThis.writes.push(request)
         const output = n === 1 ? { title:'山行', fields, insight:'寒山暮色' }
@@ -164,7 +173,20 @@ export async function poetrySync(device, origin) {
   assert.match(await el('.scene-card code').textContent(), /^jobj:/)
   assert(await b.fit())
   await click('[data-use]')
-  await click('[data-poem-sample="0"]')
+  await click('#poem-browse')
+  await click('#book-ai')
+  await el('#book-wish').fill('想画枫叶')
+  await click('#book-run')
+  await el('[data-poem=shanxing]').waitFor()
+  assert.equal(await el('[data-poem]').count(), 1)
+  assert.match(await el('.book-note').innerText(), /沿山径留白/)
+  assert.match(await el('#book-progress').innerText(), /512/)
+  const suggestion = await p.evaluate(() => globalThis.suggestion)
+  assert.equal(suggestion.messages[0].content.length, 1)
+  assert.match(suggestion.messages[0].content[0].text, /解诗规则仅限本场景/)
+  assert.match(suggestion.messages[0].content[0].text, /想画枫叶/)
+  assert.equal(suggestion.logical_model, 'llm.write')
+  await click('#book-use')
   await click('#scene-confirm')
   await act('ai')
   await act('run')
@@ -200,5 +222,48 @@ export async function poetrySync(device, origin) {
     assert(renders[i].includes('写意水墨') && renders[i].includes('绘制规则仅限本场景'))
     assert(preview.includes(renders[i]))
   }
-  console.log('PASS 跨设备场景复用、场景独立 Skill、AI 解诗结构化请求与逐幅生成')
+  console.log('PASS 跨设备场景复用、场景独立 Skill、选诗过滤、AI 解诗结构化请求与逐幅生成')
+  await click('[data-frame="0"]')
+  await act('make-card')
+  await el('#card-save:enabled').waitFor()
+  assert.equal(await el('[data-card=author]').inputValue(), '唐 · 杜牧')
+  await click('#card-book')
+  await click('#book-ai')
+  assert.equal(await el('#book-look').isChecked(), false)
+  await el('#book-look').check()
+  await click('#book-run')
+  await el('[data-poem=shanxing]').waitFor()
+  const vision = await p.evaluate(() => globalThis.suggestion)
+  assert.equal(vision.messages[0].content[1].source.mime, 'image/jpeg')
+  assert.equal(vision.exact_model, 'lumen-vision:reasoning-high@studio')
+  await click('#book-use')
+  await click('[data-verse="2"]')
+  await click('[data-verse="3"]')
+  await click('[data-pane=mark]')
+  await el('[data-card=signature]').fill('听雨斋主人题')
+  await click('[data-stamp=见山]')
+  await click('[data-pane=style]')
+  await click('[data-choice=moon]')
+  await el('#card-name').fill('诗卡集')
+  assert(await b.fit())
+  await click('#card-save')
+  await el('#poem-card').waitFor({state:'hidden'})
+  await b.status('已同步')
+  const other = await device(1200)
+  await other.p.goto(origin)
+  await other.status('已同步')
+  await other.click('[data-tab=series]')
+  await other.click('[data-series="诗卡集"]')
+  await other.click('[data-open]')
+  assert.match(await other.p.locator('.art-prompt').innerText(), /停车坐爱枫林晚/)
+  assert.doesNotMatch(await other.p.locator('.art-prompt').innerText(), /远上寒山/)
+  await other.act('make-card')
+  await other.p.locator('#card-save:enabled').waitFor()
+  assert.equal(await other.p.locator('[data-card=seal]').inputValue(), '见山')
+  assert.equal(await other.p.locator('[data-card=signature]').inputValue(), '听雨斋主人题')
+  assert.equal(await other.p.locator('[data-verse][aria-pressed=true]').count(), 2)
+  assert.equal(await other.p.locator('#card-original').getAttribute('aria-pressed'), 'true')
+  await other.click('[data-pane=mark]')
+  await other.p.screenshot({path:'test-results/card-synced.png',animations:'disabled'})
+  console.log('PASS AICC 指定视觉模型荐诗、组画取原图、诗卡选句、独立保存和跨设备重新排版')
 }

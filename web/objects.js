@@ -1,3 +1,4 @@
+import { cardSize, validateCard } from './card.js'
 import { checkScene, isScene } from './scenes.js'
 import { dailyStore } from './daily.js'
 import { asImage, asVideo, checkSize, checkVideoSize, extensions, maxBytes, videoTypes } from './media.js'
@@ -8,11 +9,13 @@ import { isPreference, validateChoice } from './preferences.js'
 const uuid = (id) => typeof id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 const jobj = (id) => typeof id === 'string' && /^jobj:[a-f0-9]{64}$/.test(id)
 const prefix = 'entries/'
+const cardPrefix = 'cards/'
 const prefs = 'preferences/'
 const sharePrefs = 'share-preferences/'
 const scenePrefix = 'scenes/'
 const pinnedKey = (row, id) => (row.kind === 'scene' ? 'scene-versions/' : 'works/') + id
-const keyFor = (id) => {
+const keyFor = (id, card = false) => {
+  if (card) return cardPrefix + id
   if (isScene(id)) return scenePrefix + id
   const path = !isPreference(id) ? prefix : id.startsWith('ai-caption') ? sharePrefs : prefs
   return path + id
@@ -82,15 +85,26 @@ export function validate(row) {
     (row.kind === 'history' && typeof row.star !== 'boolean') ||
     (row.kind === 'series' && (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 48))
   ) throw Error('无效的 Flux 记录内容')
+  if (row.card !== undefined) {
+    const [width, height] = cardSize(validateCard(row.card))
+    const p = row.picture
+    if (p?.mime !== 'image/png' || p.width !== width || p.height !== height || p.total !== 1 ||
+      p.actual !== null || p.selected !== null || p.taskId !== null || p.skill !== null) throw Error('诗卡成品信息无效')
+    if (row.base !== null) {
+      const file = row.base instanceof Blob ? row.base : validateFile(row.base)
+      if (!Object.hasOwn(extensions, file.mime ?? file.type)) throw Error('诗卡底图类型无效')
+      checkSize(file.size)
+    }
+  }
   if (row.picture !== undefined) validatePicture(row)
   if (row.video !== undefined) validateFilm(row)
   return { ...row, recipe: restore(row.recipe) }
 }
 
-function revision(binding) {
+function revision(binding, card = false) {
   const { version, obj_id } = binding
   if (!Number.isSafeInteger(version) || version < 1 || !jobj(obj_id)) throw Error('OOD 对象版本无效')
-  return { version, obj_id }
+  return card ? { version, obj_id, card: true } : { version, obj_id }
 }
 
 async function digest(bytes) {
@@ -231,7 +245,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     }
   }
   async function verifyPicture(row) {
-    const record = await known(objects, keyFor(row.id))
+    const record = await known(objects, keyFor(row.id, row.card))
     if (record?.obj_id !== row.rev.obj_id) throw Error('作品版本已变化')
     await verifyBinding(row.file)
   }
@@ -368,9 +382,12 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       if (row.picture || row.video) {
         const file = await storeOriginal(row)
         const cover = await upload(row.cover)
+        const base = row.card && row.base ? await storeOriginal(row.base instanceof Blob
+          ? { picture: { mime: row.base.type }, original: row.base } : { file: row.base }) : null
         return {
           ...encode({
-            schema: row.video ? 'flux.video.v1' : 'flux.picture.v1',
+            schema: row.video ? 'flux.video.v1' : row.card ? 'flux.card.v1' : 'flux.picture.v1',
+            ...(row.card ? { card: row.card, base } : {}),
             ...data,
             author,
             date,
@@ -381,13 +398,14 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
             cover,
           }),
           file,
+          ...(row.card ? { base } : {}),
         }
       }
       return encode({ schema: 'flux.work.v1', ...data, author, date, name, prompts: bundle(recipe).prompts })
     }
     return encode({ schema: 'flux.state.v1', ...data, ...(kind === 'draft' ? { snapshot } : { date, star }) })
   }
-  async function readDoc(id, rev, key = keyFor(id)) {
+  async function readDoc(id, rev, key = keyFor(id, rev.card)) {
     const response = await call('fetchObject', objects, key)
     const doc = await response.json()
     if (encode(doc).obj_id !== rev.obj_id || doc.id !== id) {
@@ -396,6 +414,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     return doc
   }
   async function read(id, rev, key) {
+    if (!key && !rev.version && uuid(id) && await known(objects, cardPrefix + id)) rev = { ...rev, card: true }
     const doc = await readDoc(id, rev, key)
     const { schema, kind, recipe, asset, date, name, snapshot, star, parent } = doc
     if (isPreference(id) || kind === 'ai') {
@@ -411,7 +430,8 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       const photo = asset === null ? '' : await download(asset)
       return checkScene({ id, kind, rev, date, name, author: doc.author, template: doc.template, photo })
     }
-    const rendered = kind === 'series' && ['flux.picture.v1', 'flux.video.v1'].includes(schema)
+    if (!key && !!rev.card !== (schema === 'flux.card.v1')) throw Error('诗卡与索引类型不匹配')
+    const rendered = kind === 'series' && ['flux.picture.v1', 'flux.video.v1', 'flux.card.v1'].includes(schema)
     if (!rendered && schema !== (kind === 'series' ? 'flux.work.v1' : 'flux.state.v1')) {
       throw Error('不能读取此对象版本，请更新 Flux')
     }
@@ -430,6 +450,10 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     if (rendered) {
       const media = schema === 'flux.video.v1' ? 'video' : 'picture'
       if (!doc[media] || !doc.cover) throw Error('作品缺少媒体信息')
+      if (schema === 'flux.card.v1') {
+        meta.card = validateCard(doc.card)
+        meta.base = doc.base === null ? null : validateFile(doc.base)
+      }
       meta[media] = doc[media]
       meta.file = validateFile(doc.file)
       meta.cover = await download(doc.cover)
@@ -445,10 +469,12 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
         const list = await call('listObjects', objects, { prefix: path, limit: 100, start_after: marker })
         for (const item of list.items) {
           const id = item.key.slice(path.length)
-          if (keyFor(id) !== item.key || (path === prefix && id !== 'draft' && !uuid(id))) {
+          const card = path === cardPrefix
+          if (entries.has(id) || keyFor(id, card) !== item.key || card && !uuid(id) ||
+            path === prefix && id !== 'draft' && !uuid(id)) {
             throw Error('OOD 索引包含无效标识')
           }
-          entries.set(id, revision(item))
+          entries.set(id, revision(item, card))
         }
         if (marker && list.next_start_after && list.next_start_after <= marker) {
           throw Error('OOD 分页游标无效')
@@ -456,15 +482,16 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
         marker = list.next_start_after
       } while (marker)
     }
-    await Promise.all([scan(prefix), scan(prefs), scan(sharePrefs), scan(scenePrefix)])
+    await Promise.all([scan(prefix), scan(prefs), scan(sharePrefs), scan(scenePrefix), scan(cardPrefix)])
     return entries
   }
   async function write(row, payload, base) {
     await register({ obj_id: payload.obj_id, obj_data: payload.obj_data })
     const { obj_id } = payload
+    const card = !!(row.card || base?.card)
     const op = {
       op: 'put',
-      key: keyFor(row.id),
+      key: keyFor(row.id, card),
       obj_id,
       ...(base ? { if_version: base.version } : { if_none_match: '*' }),
     }
@@ -476,7 +503,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       if (!binding) ops.push({ op: 'put', key, obj_id, if_none_match: '*' })
     }
     const [result] = await call('batch', objects, ops)
-    return revision({ version: result?.version, obj_id })
+    return revision({ version: result?.version, obj_id }, card)
   }
   async function audit(report = () => true) {
     const entries = await heads()
@@ -486,6 +513,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
       const row = await read(id, rev)
       if (['series', 'scene'].includes(row.kind) && !row.deleted) {
         if (row.picture || row.video) await original(row.file)
+        if (row.card && row.base) await original(row.base)
         const pinned = await known(objects, pinnedKey(row, rev.obj_id))
         if (pinned?.obj_id !== rev.obj_id) throw Error('缺少作品或场景的独立绑定')
       }

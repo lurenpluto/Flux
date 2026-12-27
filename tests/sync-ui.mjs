@@ -65,7 +65,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.0',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.1',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })

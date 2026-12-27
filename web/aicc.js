@@ -327,7 +327,7 @@ export function aicc(os, app, user, check) {
       clearTimeout(timer)
     }
   }
-  async function invoke(content, report, stage, choice = initial(), signal, key = crypto.randomUUID()) {
+  async function invoke(content, report, stage, choice = initial(), signal, key = crypto.randomUUID(), format) {
     signal?.throwIfAborted()
     const { routing, selected, provider, stream: canStream, jsonSchema } = await prepare(stage, choice, report)
     const client = os.getAiccClient()
@@ -340,7 +340,7 @@ export function aicc(os, app, user, check) {
       idempotency_key: key,
       messages: [{ role: 'user', content }],
       max_output_tokens: 3600,
-      ...(structured ? { response_format: recipeFormat() } : {}),
+      ...(structured ? { response_format: format ?? recipeFormat() } : {}),
     }
     await check()
     signal?.throwIfAborted()

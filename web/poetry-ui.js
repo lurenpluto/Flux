@@ -1,3 +1,5 @@
+import { openBook } from './poem-book.js'
+import { matchPoem, poems } from './poems.js'
 import { aspects, dimensions } from './catalog.js'
 import { ask, close, copy, modal, toast } from './dialogs.js'
 import { icon } from './icons.js'
@@ -11,10 +13,7 @@ import {
 } from './scenes.js'
 import { $, button, esc, pressed } from './view.js'
 
-const samples = [
-  ['山行', '远上寒山石径斜，白云深处有人家。\n停车坐爱枫林晚，霜叶红于二月花。'],
-  ['江雪', '千山鸟飞绝，万径人踪灭。\n孤舟蓑笠翁，独钓寒江雪。'],
-]
+const samples = poems.slice(0, 2).map((p) => [p.title, p.text])
 const all = (selector) => [...document.querySelectorAll(selector)]
 const selector = (key) => '#scene-' + key
 const labels = (key) => key === 'idea' ? '解诗' : key === 'vary' ? '组画' : stages[key].title
@@ -65,7 +64,7 @@ function localSettings(os, ai, stage, after) {
   openSettings(os, stage, (k) => ai[k], (k, value) => { ai[k] = value }, after, sceneStages, '场景')
 }
 
-export function poetryUI({ os, library, preference, current, apply, change, saved, sync }) {
+export function poetryUI({ os, library, preference, settings, current, apply, change, saved, sync, card }) {
   const sessions = new WeakMap()
   const key = 'flux:poetry:' + (os.scope || 'local')
   const session = (d) => subject(d) && d.format === 'image' ? sessions.get(d) : null
@@ -102,7 +101,7 @@ export function poetryUI({ os, library, preference, current, apply, change, save
     const sample = original ? [active?.title ?? d.title, subject(d)] : meta ? ['', ''] : samples[0]
     const fields = sceneFields.filter((k) => t.rules[k].mode === 'input' || (!meta && k === 'style'))
     modal(meta?.name ? '使用「' + meta.name + '」' : '诗画 · 写下原诗', `
-      <div class="line poem-samples"><span>示例</span><div class="tags">${samples.map(([name], i) =>
+      <div class="line poem-samples"><button class="btn small" id="poem-browse">${icon('book')}诗词库 · AI 推荐</button><div class="tags">${samples.map(([name], i) =>
         `<button data-poem-sample="${i}">${name}</button>`).join('')}<button id="poem-clear">清空</button></div></div>
       <label class="stack">诗题 · 默认为本次系列名<input id="poem-name" maxlength="48" placeholder="留空取首句" value="${esc(sample[0])}"></label>
       <label class="stack">原诗 · 每次输入<textarea id="poem-text" rows="4" maxlength="1000" placeholder="粘贴古诗、现代诗或短文，最多 1000 字">${esc(sample[1])}</textarea></label>
@@ -134,6 +133,11 @@ export function poetryUI({ os, library, preference, current, apply, change, save
       sampleTitle = false
     }
     for (const b of all('[data-poem-sample]')) b.onclick = () => fill(samples[b.dataset.poemSample])
+    $('#poem-browse').onclick = () => openBook({
+      os, photo, preference: (k) => t.ai?.[k] ?? preference(k),
+      settings: (k, after) => t.ai?.[k] ? localSettings(os, t.ai, k, after) : settings(k, after),
+      choose: (p) => fill([p.title, p.text]),
+    })
     $('#poem-clear').onclick = () => fill(['', ''])
     confirm(() => {
       const inputs = Object.fromEntries(fields.map((k) => [k, $(selector(k)).value.trim()]))
@@ -284,6 +288,7 @@ export function poetryUI({ os, library, preference, current, apply, change, save
     other.querySelector('span').textContent = state.count > 1 ? '编排组画' : 'AI 润色'
     if (state.count > 1) paint.lastChild.textContent = '准备组画'
     const original = subject(d)
+    const author = matchPoem(original)?.author
     const lines = poemLines(original)
     const groups = state.count === 1 ? [] : poemGroups(original, state.count)
     const exact = state.count > 1 && groups.length === state.count
@@ -297,10 +302,13 @@ export function poetryUI({ os, library, preference, current, apply, change, save
     const hint = active ? (focus >= 0 ? '已选主景 · 再点一次恢复全诗' : '点诗句选主景，也可以整首入画')
       : exact ? '按原文顺序分画，可在生图前逐幅调整' : '将由 AI 根据意象拆分为 ' + state.count + ' 幅'
     box.innerHTML = `
-      <div class="line head"><h1>诗画</h1><button class="btn small" id="poem-switch">${icon('edit')}换一首</button></div>
+      <div class="line head"><h1>诗画</h1><div class="group">
+        <button class="btn small" id="poem-switch">${icon('edit')}换一首</button>
+        <button class="btn small" id="poem-design">${icon('type')}做诗卡</button>
+      </div></div>
       <div class="paper poem-sheet">
         <div class="poem-page">
-          <div class="poem-meta">${icon('lock')} 原文已锁定</div>
+          <div class="poem-meta">${icon('lock')} 原文已锁定${author ? '　' + author : ''}</div>
           <h2>${esc(state.title || d.title)}</h2>
           <div class="poem-lines">${text.map((line, i) =>
             active ? `<button data-line="${i}" aria-pressed="${focus === i}"><span>${esc(line)}</span>${focus === i ? '<small>主景</small>' : ''}</button>`
@@ -317,6 +325,7 @@ export function poetryUI({ os, library, preference, current, apply, change, save
           <div class="poem-byline">${esc(state.name || '诗画')} · ${state.template.ai ? '场景 AI 设置' : '全局 AI 设置'} · ${d.aspect}</div>
         </div>
       </div>`
+    $('#poem-design').onclick = () => card({ recipe: d, title: state.title })
     $('#poem-switch').onclick = () => start(null, true)
     for (const b of all('[data-line]')) b.onclick = () => {
       const i = Number(b.dataset.line) === focus ? -1 : Number(b.dataset.line)

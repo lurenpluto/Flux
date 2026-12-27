@@ -67,7 +67,7 @@ export function callDetails(copy) {
     if (patch.selected && patch.selected !== last.selected) {
       log('预选模型 · ' + patch.selected + (patch.provider ? ' · ' + patch.provider : ''))
     }
-    if (patch.structured) log('已请求 JSON Schema 格式的配方')
+    if (patch.structured) log('已请求 JSON Schema 结构化输出')
     if (patch.routeUnavailable) log('未能预览路由，等待 AICC 回报')
     if (patch.trackingUnavailable) log('实时进度暂不可用，继续等待回执')
     if (patch.usageUnavailable && !last.usageUnavailable) log('用量补查暂不可用')
@@ -254,6 +254,7 @@ function grouped(rows, key) {
   return [...groups.values()]
 }
 export function showUsage(panel, meter, rows, series = false) {
+  rows = rows.filter((r) => !r.card)
   if (!meter || !rows.length) return
   const items = rows.map((r) => ({ id: r.id, taskId: (r.video ?? r.picture).taskId }))
   const videos = rows.filter((r) => r.video).length
@@ -278,7 +279,7 @@ export function showUsage(panel, meter, rows, series = false) {
       const byId = new Map(items.map((item) => [item.id, item]))
       for (const tile of tiles) {
         const item = byId.get(tile.closest('[data-open]').dataset.open)
-        tile.textContent = label([item])
+        tile.textContent = item ? label([item]) : '本机排版'
       }
     }
   }
@@ -361,6 +362,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
               (r.recipe.edits[scope({ ...r.recipe, format: 'video' })] ? r.recipe.title : label(r.recipe))
             : label(r.recipe),
           (r.video ? '视频 · ' + Number(r.video.duration.toFixed(1)) + ' 秒 · ' + r.video.width + ' × ' + r.video.height
+            : r.card ? '诗词卡片 · ' + r.card.title
             : r.picture
             ? r.picture.width + ' × ' + r.picture.height
             : formats[r.recipe.format] + '配方 · ' + r.recipe.aspect) + ' · ' + time(r.date),

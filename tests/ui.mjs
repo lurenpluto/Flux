@@ -4,6 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { serve } from '../scripts/serve.mjs'
+import { cardUI } from './card-ui.mjs'
 import { poetryUI } from './poetry-ui.mjs'
 import { scenes } from '../web/catalog.js'
 
@@ -511,6 +512,7 @@ try {
   await snap('poem-studio')
   console.log('PASS 上传识图命名、诗文锁定、按句分镜、润色、保存配方和已有系列改名')
   await poetryUI({ p, click, act, fit })
+  await cardUI({ p, click, act, fit })
   assert.deepEqual(errors, [])
   console.log(
     'Flux UI passed · studio, media, transfer, photo, storyboard, series, history, clipboard, SDK, Skill, settings, nine widths',
