@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Library } from '../web/library.js'
-import { composerLink } from '../web/station.js'
+import { imageRequest } from '../web/station.js'
 import { validate } from '../web/objects.js'
 import { fromIdea, illustrate } from '../web/recipe.js'
 import { cardSize, inscription, layouts, newCard, preset, ratios, typeset, validateCard } from '../web/card.js'
@@ -107,9 +107,9 @@ test('诗卡分享到 HomeStation 的参数仅包含成品与确认的文案', (
   const file = { obj_id: 'cyfile:' + 'a'.repeat(64), mime: 'image/png' }
   const base = { obj_id: 'cyfile:' + 'b'.repeat(64), mime: 'image/jpeg' }
   const row = { file, base, card: newCard(poems[0].text, ''), picture: { mime: 'image/png' } }
-  const url = composerLink('demo.local', 'https:', [row], '只分享成品')
-  assert.deepEqual(JSON.parse(url.searchParams.get('compose')), {
-    text: '只分享成品', attachments: [{kind:'image', name:'Flux-01.png', object:file.obj_id, status:'uploaded'}],
+  assert.deepEqual(imageRequest([row], '只分享成品'), {
+    title: 'Flux-01.png', source: { kind: 'object-id', objectId: file.obj_id },
+    caption: '只分享成品', preferred: 'homestation',
   })
 })
 

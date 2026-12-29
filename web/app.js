@@ -7,6 +7,7 @@ import { Library } from './library.js'
 import { initIcons } from './icons.js'
 import { clipboardImage, connect, database, pastedImage, upload } from './platform.js'
 import { $, showFields, showLibrary, showPicture, showPrompt } from './view.js'
+import { openDirector } from './director-ui.js'
 import { openShare } from './share.js'
 import { filmStudio } from './film.js'
 import { renderer } from './paint.js'
@@ -20,7 +21,7 @@ const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
 let painter, films, daily, poetry
-const editing = () => modalOpen() || $('#share').open || $('#paint').open || $('#film').open
+const editing = () => modalOpen() || $('#director').open || $('#share').open || $('#paint').open || $('#film').open
 const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open ||
   $('#poem-card').open || $('#poem-book').open
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘V' : 'Ctrl+V'
@@ -409,6 +410,7 @@ const actions = {
     const id = b.dataset.id
     share(id ? byId(id)?.name : series, id ? [id] : undefined)
   },
+  director: () => openDirector({ name: series, records, library, os, sync: synchronize, copy: ui.copy }),
   film: () => films.open(tab === 'series' ? { series } : { recipe: d, parent }),
   paint: () => poetry.session(d)?.count > 1 ? modalTask('vary') : painter.open(d, parent, d.title, preparation.get(d)),
   settings: () => settings(),

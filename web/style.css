@@ -3244,6 +3244,15 @@ body:has(#aiDock:not([hidden])):has(#paintDock:not([hidden])) #filmDock {
   flex: 1 1 205px;
   overflow-wrap: anywhere;
 }
+.share-method {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+  line-height: 1.5;
+}
+.share-method .text-link {
+  margin-top: 6px;
+}
 #share .share-error {
   color: #ad3b1a;
 }

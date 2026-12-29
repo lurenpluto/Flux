@@ -424,7 +424,7 @@ export async function renderer(context) {
           : '取回已有任务不会再次调用模型。'
       }</p>
       <div class="group"><button class="btn" data-finish>${complete() ? '完成' : '结束本组'}</button>
-      ${done() ? '<button class="btn" data-share-batch>' + icon('share') + '分享到 HomeStation</button>' : ''}
+      ${done() ? '<button class="btn" data-share-batch>' + icon('share') + '分享图片</button>' : ''}
       ${done() ? '<button class="btn primary" data-series-view>查看系列</button>' : ''}
       ${
         waiting.length

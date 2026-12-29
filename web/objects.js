@@ -107,7 +107,7 @@ function revision(binding, card = false) {
   return card ? { version, obj_id, card: true } : { version, obj_id }
 }
 
-async function digest(bytes) {
+export async function digest(bytes) {
   const sum = await crypto.subtle.digest('SHA-256', bytes)
   return [...new Uint8Array(sum)].map((n) => n.toString(16).padStart(2, '0')).join('')
 }

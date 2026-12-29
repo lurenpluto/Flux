@@ -311,7 +311,8 @@ export function showLibrary(tab, records, series, filter, user, meter) {
     : saved
     ? (user ? button('pull', '立即同步', '', 'roll') + button('recover', '找回图片', '', 'out') : '') +
       button('import', '导入配方', '', 'upload') + (hasPictures ? button('film', '制作短视频', '', 'video') +
-          button('share', '分享到 HomeStation', 'primary', 'share') : '')
+          button('share', '分享图片', '', 'share') +
+          button('director', '故事导演台', 'primary', 'director') : '')
     : `<div class="seg">
       <button data-act="all" aria-pressed="${!filter}">全部</button>
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>

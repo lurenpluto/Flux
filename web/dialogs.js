@@ -981,7 +981,7 @@ export function artwork(row, os, apply, makeCard) {
     </div>
     ${
       footer(
-        button('share', '分享到 HomeStation', '', 'share') +
+        button('share', '分享图片', '', 'share') +
         button('original', '下载原图', '', 'out') +
         button('make-card', row.card ? '重新排版' : '做诗卡', '', 'type') + button('reuse', '用配方继续创作', 'primary', 'studio'),
       )

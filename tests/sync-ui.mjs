@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { serve } from '../scripts/serve.mjs'
+import { directorUI } from './director-ui.mjs'
 import { shareUI } from './share-ui.mjs'
 import { videoUI } from './video-ui.mjs'
 import { paintUI } from './paint-ui.mjs'
@@ -65,7 +66,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
       const path = url.pathname
-      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.6.4',scheduler:'ready'}})
+      if (dailyTest && path === '/runtime.json') return route.fulfill({json:{version:'0.7.1',scheduler:'ready'}})
       if (path === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>Flux</title>' })
       if (path === '/sdk/browser.mjs') {
         return route.fulfill({ contentType: 'text/javascript', body: browserSDK })
@@ -329,6 +330,7 @@ export async function syncUI(endpoint, token, scope, output, appSession, dailyTe
     await settingsUI(a, b)
     await paintUI(a, b, output, scope)
     await storyUI(a, b)
+    await directorUI(a, scope)
     await shareUI(a, scope)
     const large = await videoUI(a, b)
     await poetrySync(device, origin)

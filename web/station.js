@@ -58,44 +58,125 @@ async function register(client, file, index) {
   }
 }
 
-export function composerLink(zone, protocol, rows, caption) {
-  if (!zone || !['http:', 'https:'].includes(protocol) || /[/\\?#@\s]/.test(zone)) throw Error('无法确认当前 Zone 地址')
-  if (!rows.length || rows.length > imageCount || caption.length > textLimit) throw Error('请检查图片数量和文案长度')
-  const attachments = rows.map(attachment)
-  const url = new URL(protocol + '//' + zone + '/homestation')
-  url.searchParams.set('compose', JSON.stringify({ text: caption.trim(), attachments }))
-  return url
+function words(caption) {
+  if (typeof caption !== 'string' || caption.length > textLimit || caption.includes('\0')) throw Error('请检查文案内容，最多 2000 字')
+  return caption.trim()
 }
 
-export function station(os, remote, check) {
-  return async (selected, library, caption, progress, signal) => {
-    await check()
-    const rows = shareRows(selected, library)
-    const url = composerLink(remote.author.zone, location.protocol, rows, caption)
-    const client = os.getServiceRpcClient('homestation')
-    const registered = new Set()
-    for (const [i, row] of rows.entries()) {
-      signal.throwIfAborted()
-      const file = row.file
-      progress('正在核对原图 · ' + (i + 1) + ' / ' + rows.length)
-      try {
-        await remote.verifyPicture(row)
-      } catch (e) {
-        if (e.halt) throw e
-        throw Error('第 ' + (i + 1) + ' 张作品或原图在 OOD 上无法核对，请同步后重新选图。')
+export function imageRequest(rows, caption) {
+  if (!Array.isArray(rows) || rows.length !== 1) throw Error('系统分享一次只支持一张图片，请另选单张或保存整组草稿。')
+  const image = attachment(rows[0], 0)
+  return { source: { kind: 'object-id', objectId: image.object }, title: image.name, caption: words(caption), preferred: 'homestation' }
+}
+
+export function draftLink(zone, id) {
+  if (!zone || !/^[a-z0-9.-]+(?::\d+)?$/i.test(zone) || typeof id !== 'string' || !/^[\w.-]{1,200}$/.test(id)) {
+    throw Error('请在 HomeStation 的草稿箱中查看。')
+  }
+  const url = new URL('https://' + zone + '/homestation')
+  url.searchParams.set('draft', id)
+  return url.href
+}
+
+const unknown = (draft) => Object.assign(Error(draft
+  ? '草稿保存结果未确认，请先检查 HomeStation 草稿箱，避免重复保存。'
+  : '分享结果未确认，请先检查「我的内容」或目标应用，避免重复操作。'), { uncertain: true })
+
+export function station(os, remote, check, prepareFrame) {
+  return () => {
+    const session = check().then((a) => a.session_token).catch(() => null)
+    let busy = false
+    return async (action, selected, library, caption, sync, progress, signal) => {
+      const draft = action === 'draft'
+      if (busy) throw Error('正在准备分享')
+      if (draft ? selected.length < 2 : action !== 'share' || selected.length !== 1) {
+        throw Error('系统分享一次只支持一张图片。多图可保存到 HomeStation 草稿。')
       }
-      if (registered.has(file.obj_id)) continue
-      signal.throwIfAborted()
-      await check()
-      signal.throwIfAborted()
-      progress('准备 HomeStation 附件 · ' + (i + 1) + ' / ' + rows.length)
-      await register(client, file, i + 1)
-      registered.add(file.obj_id)
+      const text = words(caption)
+      let rows = shareRows(selected, library, false)
+      async function guard(requireSync = true) {
+        signal.throwIfAborted()
+        const token = await session
+        if (!token || (await check()).session_token !== token) throw Error('登录状态已变化，请刷新后重新选图。')
+        signal.throwIfAborted()
+        rows = shareRows(rows, library, requireSync)
+      }
+      busy = true
+      try {
+        await guard(false)
+        let open
+        if (!draft) {
+          if (!prepareFrame) throw Error('系统分享不可用，请刷新 BuckyOS 桌面后重试。')
+          progress('正在检查系统分享窗口…')
+          open = await prepareFrame(signal)
+          await guard(false)
+        }
+        if (rows.some((r) => r.pending)) {
+          progress('正在同步原图…')
+          await sync()
+        }
+        await guard()
+        const images = rows.map(attachment)
+        for (const [i, row] of rows.entries()) {
+          progress('核对 OOD 原图 · ' + (i + 1) + ' / ' + rows.length)
+          try {
+            await remote.verifyPicture(row)
+          } catch (e) {
+            if (e.halt) throw e
+            throw Error('第 ' + (i + 1) + ' 张原图暂时无法核对，请检查同步状态和读取权限。')
+          }
+          await guard()
+        }
+        if (!draft) {
+          progress('请在系统窗口中选择分享方式。')
+          const params = imageRequest(rows, text)
+          let result
+          try {
+            result = await open(params)
+            await guard()
+          } catch (e) {
+            if (e?.code === 'unsupported') throw Error('请升级 BuckyOS 后再使用系统分享。')
+            if (e?.code === 'invalid_params') throw Error('系统未接受这张图片，请核对原图或文案。')
+            if (e?.code === 'busy') throw Error('请先处理已打开的系统窗口。')
+            throw unknown(false)
+          }
+          if (result?.action === 'cancelled') return { action: 'cancelled' }
+          if (['link', 'handed_off'].includes(result?.action) && typeof result.shareId === 'string' &&
+              /^[\w.:-]{1,256}$/.test(result.shareId)) return { action: result.action }
+          throw unknown(false)
+        }
+        const client = os.getServiceRpcClient('homestation')
+        const registered = new Set()
+        for (const [i, row] of rows.entries()) {
+          if (registered.has(row.file.obj_id)) continue
+          progress('准备草稿附件 · ' + (i + 1) + ' / ' + rows.length)
+          await register(client, row.file, i + 1)
+          await guard()
+          registered.add(row.file.obj_id)
+        }
+        progress('正在保存 HomeStation 草稿…')
+        const attachments = images.map((image) => ({ ...image, id: crypto.randomUUID() }))
+        const input = { text, attachments, link: null, tags: [], userStatus: null, audience: { kind: 'friends' }, zoneFeed: false }
+        try {
+          const saved = await timed(client.call('drafts.save', { draft: { mode: 'post', input } }), 20000)
+          await guard()
+          const href = draftLink(remote.author.zone, saved?.id)
+          const read = await timed(client.call('drafts.get', { id: saved.id }), 15000)
+          await guard()
+          if (read?.id !== saved.id || read.state !== 'draft' || read.scheduleAt != null ||
+              (read.input?.text ?? '') !== text || read.input?.attachments?.length !== images.length ||
+              !images.every((img, i) => {
+                const saved = read.input.attachments[i]
+                return saved?.kind === 'image' && saved.status === 'uploaded' && saved.object === img.object
+              })) throw unknown(true)
+          return { action: 'draft', href }
+        } catch {
+          throw unknown(true)
+        }
+      } finally {
+        busy = false
+      }
     }
-    await check()
-    signal.throwIfAborted()
-    shareRows(rows, library)
-    return url.href
   }
 }
 

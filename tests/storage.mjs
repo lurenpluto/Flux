@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { fixtureSession } from './fixture-session.mjs'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -22,23 +23,7 @@ const manifest = JSON.parse(await readFile('dapp_meta/app.json', 'utf8'))
 const spec = { ...manifest.service_config_tips, show_name: manifest.show_name }
 const root = await mkdtemp(join(tmpdir(), 'flux-storage-'))
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-function session(sub, fixture = false, principal = 'user') {
-  const claims = {
-    sub,
-    iss: 'verify-hub',
-    exp: Math.floor(Date.now() / 1000) + 900,
-    ...(fixture
-      ? { appid: 'control-panel', target_kind: 'system' }
-      : { appid: app, app_instance_id: app + '@' + sub, app_owner_user_id: sub, target_kind: 'app' }),
-    principal_kind: principal,
-    token_use: 'session',
-    sudo: false,
-  }
-  const data = principal === 'assertion' ? { sub, iss: 'test-node', appid: app, exp: claims.exp } : claims
-  const input = encode({ alg: 'EdDSA', typ: 'JWT' }) + '.' + encode(data)
-  return input + '.' + sign(null, Buffer.from(input), privateKey).toString('base64url')
-}
+const session = fixtureSession.bind(null, privateKey, app)
 const port = createServer()
 port.listen(0, '127.0.0.1')
 await once(port, 'listening')
@@ -137,6 +122,16 @@ async function suite() {
   )
   await launch()
   const client = clientFor(token)
+  const series = bucket.userBucketId(app, user, 'series')
+  if (process.argv.includes('--share') || process.argv.includes('--daily')) {
+    await client.grant(series, { grantee: { kind: 'app', id: app }, prefix: 'media/v1/renders/', actions: ['read', 'write'] })
+  }
+  if (process.argv.includes('--share')) {
+    const { shareProtocol } = await import('./share-protocol.mjs')
+    return shareProtocol({
+      token, client: clientFor(session(user)), endpoint, app, user, bucketId: series,
+    })
+  }
   const objects = bucket.userBucketId(app, user, 'objects')
   const value = { schema: 'flux.probe.v1', text: '星夜' }
   const [id, text] = ndn.buildNamedObjectByJson('jobj', value)
@@ -173,7 +168,6 @@ async function suite() {
   if (process.argv.includes('--daily')) {
     const { dailyTest } = await import('./daily-integration.mjs')
     const assets = bucket.userBucketId(app, user, 'assets')
-    await client.grant(bucket.userBucketId(app, user, 'series'), { grantee: { kind: 'app', id: app }, prefix: 'media/v1/renders/', actions: ['read', 'write'] })
     await client.grant(assets, { grantee: { kind: 'app', id: app }, prefix: 'renders/', actions: ['read', 'write'] })
     const appToken = session(user, false, 'app')
     const proof = async (auth, obj_id) => {

@@ -12,17 +12,33 @@ export async function shareUI(a, scope) {
       .sort((a, b) => a.picture.index - b.picture.index)
     const original = globalThis.agentRpc
     globalThis.stationCalls = []
+    globalThis.imageCalls = []
+    globalThis.testShareReply = { action: 'cancelled' }
+    let saved
     globalThis.agentRpc = (service, method, params) => {
       if (service !== 'homestation') return original(service, method, params)
       globalThis.stationCalls.push({ method, params })
       if (globalThis.stationCalls.length === 1) throw Error('permission_denied')
+      if (method === 'drafts.save') {
+        saved = { id: 'draft-test', state: 'draft', ...params.draft }
+        return saved
+      }
+      if (method === 'drafts.get') return saved
       return { objId: params.objId, object: rows.find((r) => r.file.obj_id === params.objId).file }
     }
     return rows.map((r) => r.file.obj_id)
   }, scope)
   assert.equal(new Set(files).size, 4)
-  await p.context().route('https://flux.test/homestation**', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<title>HomeStation</title>' }))
+  await p.route('**/embed/sysdlg/share', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: `<script type="module">
+      import { SelectEmbedHost } from '/sdk/app-frame.mjs'
+      const host = new SelectEmbedHost({accept: () => true, onInit: ({params}) => {
+        parent.imageCalls.push(params)
+        document.querySelector('button').onclick = () => host.result(parent.testShareReply)
+      }})
+    </script><button>确认模拟结果</button>`,
+  }))
   await get('.picture-tile [data-open]').nth(1).click()
   await click('#body [data-act=share]')
   assert.equal(await get('.share-stage img').count(), 1)
@@ -31,20 +47,27 @@ export async function shareUI(a, scope) {
   assert(await get('[data-sh-go]').isDisabled())
   await click('[data-sh-choice="1"]')
   await singleCaption(a)
-  await p.evaluate(() => {
-    globalThis.restoreOpen = window.open
-    window.open = () => null
-  })
-  await click('[data-sh-go]')
-  await get('[data-sh-status]').filter({ hasText: '权限' }).waitFor()
-  await click('[data-sh-go]')
-  const link = get('#share footer a')
-  await link.waitFor()
-  const single = JSON.parse(new URL(await link.getAttribute('href')).searchParams.get('compose'))
-  assert.deepEqual(single.attachments.map((r) => r.object), [files[1]])
-  await click('[data-sh-name]')
-  assert(await link.isHidden())
-  await p.evaluate(() => { window.open = globalThis.restoreOpen })
+  const authorText = await get('#share-caption').inputValue()
+  const openShare = async () => {
+    await click('[data-sh-go]')
+    const frame = p.frameLocator('[data-buckyos-sysdlg=share] iframe')
+    await frame.getByRole('button').click()
+    await get('#share[open]').waitFor()
+  }
+  await openShare()
+  await get('[data-sh-status]').filter({ hasText: '已取消' }).waitFor()
+  assert.equal(await get('#share-caption').inputValue(), authorText)
+  await p.evaluate(() => { globalThis.testShareReply = { action: 'handed_off', shareId: 'one' } })
+  await openShare()
+  await get('[data-sh-status]').filter({ hasText: '已交给目标应用' }).waitFor()
+  assert(await get('[data-sh-go]').isDisabled())
+  assert.deepEqual(await p.evaluate(() => globalThis.stationCalls), [])
+  const calls = await p.evaluate(() => globalThis.imageCalls)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].source.objectId, files[1])
+  assert.equal(calls[0].caption, authorText.trim())
+  assert.equal(calls[0].preferred, 'homestation')
+  assert.deepEqual(calls[1], calls[0])
   await click('[data-sh-close]')
   await act('share')
   assert.equal(await get('.share-stage img').count(), 4)
@@ -67,21 +90,29 @@ export async function shareUI(a, scope) {
   await p.screenshot({ path: 'test-results/share-mobile.png' })
   await get('.share-stage').evaluate((el) => el.scrollLeft = el.clientWidth * 2)
   await get('.share-pager').filter({ hasText: '3 / 4' }).waitFor()
-  const popup = p.context().waitForEvent('page')
-  await click('[data-sh-go]')
-  const tab = await popup
-  await tab.waitForURL('https://flux.test/homestation**', { timeout: 6000 })
-  assert(await tab.evaluate(() => window.opener === null))
-  const url = new URL(tab.url())
-  assert.deepEqual([...url.searchParams.keys()], ['compose'])
-  const attachments = [1, 2, 3, 0].map((i, j) => ({
-    kind: 'image', object: files[i], status: 'uploaded', name: 'Flux-0' + (j + 1) + '.webp',
-  }))
-  assert.deepEqual(JSON.parse(url.searchParams.get('compose')), { text: caption, attachments })
-  assert.deepEqual(await p.evaluate(() => globalThis.stationCalls), [files[1], files[1], ...attachments.map((r) => r.object)]
-    .map((objId) => ({ method: 'object.register', params: { objId } })))
-  await tab.close()
+  assert(await get('[data-sh-go]').isHidden())
+  await click('[data-sh-single]')
+  assert.equal(await get('.share-stage img').count(), 1)
+  assert(await get('[data-sh-go]').isVisible())
+  await click('[data-sh-single]')
+  assert.equal(await get('.share-stage img').count(), 4)
+  assert.equal(await get('#share-caption').inputValue(), caption)
+  await click('[data-sh-draft]')
+  await get('[data-sh-status]').filter({ hasText: '权限' }).waitFor()
+  await click('[data-sh-draft]')
+  const link = get('#share footer a')
+  await link.waitFor()
+  assert.equal(await link.getAttribute('href'), 'https://flux.test/homestation?draft=draft-test')
+  assert(await get('[data-sh-draft]').isDisabled())
+  assert.equal(await p.evaluate(() => globalThis.imageCalls.length), 2)
+  const all = await p.evaluate(() => globalThis.stationCalls)
+  const saved = all.find((c) => c.method === 'drafts.save').params.draft
+  assert.equal(saved.input.text, caption)
+  assert.deepEqual(saved.input.attachments.map((item) => item.object), [1, 2, 3, 0].map((i) => files[i]))
+  assert(!all.some((c) => c.method === 'publish.create'))
+  await click('[data-sh-name]')
+  assert(await link.isHidden())
   await click('[data-sh-close]')
   await p.setViewportSize(size)
-  console.log('PASS HomeStation 单图、系列顺序、滑动、拒绝重试和弹窗拦截，仅传入所选原图与文案')
+  console.log('PASS SDK 分享窗口、取消与交接、图集还原、滑动、拒绝重试、HomeStation 私有草稿和顺序')
 }

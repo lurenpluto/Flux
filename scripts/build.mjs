@@ -23,6 +23,7 @@ async function include(name) {
   }
 }
 await include('browser.mjs')
+await include('app-frame.mjs')
 for (const name of ['NOTICE', 'LICENSE']) await copyFile(join(sdk, name), join(out, 'sdk', name + '.txt'))
 console.log('Flux · ' + done.size + ' BuckyOS SDK modules · ' + out)
 

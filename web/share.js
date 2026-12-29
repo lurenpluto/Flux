@@ -1,7 +1,7 @@
 import { $, esc, pressed } from './view.js'
 import { icon } from './icons.js'
 import { captionWriter } from './caption-ui.js'
-import { imageCount, seriesImages, shareRows, textLimit } from './station.js'
+import { imageCount, seriesImages, textLimit } from './station.js'
 
 export function openShare({ os, library, name, ids, initialCaption, sync, preference, settings }) {
   const pool = seriesImages(library.records, name)
@@ -12,10 +12,10 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
   const dialog = $('#share')
   const get = (s) => dialog.querySelector(s)
   const controller = new AbortController()
-  let focus = 0, sending = false, target
+  let focus = 0, sending = false, finished = false, pending, album
   const alt = (r) => esc(r.recipe.title || name)
   dialog.innerHTML = `
-    <div class="line modal-head"><h2 id="share-title">分享到 HomeStation</h2>
+    <div class="line modal-head"><h2 id="share-title">分享图片</h2>
       <button class="icon" data-sh-close aria-label="关闭分享">${icon('x')}</button></div>
     <div class="share-content">
       <section class="share-preview" aria-label="图集预览">
@@ -50,24 +50,31 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
           <div class="group"><button class="text-link" data-sh-name>填入系列名</button>
             <button class="text-link" data-caption-undo hidden>撤销采用</button></div><small data-sh-words></small>
         </div>
-        <p>HomeStation 只收到所选原图和输入框中的文案。文案会出现在发布页链接中。</p>
+        <div class="share-method"><p data-sh-method></p>
+          <button class="text-link" data-sh-single hidden>只选当前图</button></div>
       </section>
     </div>
-    <footer><div><p data-sh-status role="status"></p><a class="text-link" target="_blank" rel="noopener noreferrer" hidden>打开 HomeStation 发布页 ${icon('external')}</a></div>
-      <button class="btn primary" data-sh-go>${icon('share')}前往 HomeStation</button>
+    <footer><div><p data-sh-status role="status"></p><a class="text-link" target="_blank" rel="noopener noreferrer" hidden>打开 HomeStation 草稿 ${icon('external')}</a></div>
+      <button class="btn primary" data-sh-go>${icon('share')}系统分享</button>
+      <button class="btn primary" data-sh-draft hidden>保存到 HomeStation 草稿</button>
     </footer>`
   const content = get('.share-content'), stage = get('.share-stage'), order = get('.share-order')
   const caption = get('#share-caption'), picker = get('.share-picker'), pick = get('[data-sh-pick]')
   const go = get('[data-sh-go]'), note = get('[data-sh-status]'), link = get('footer a')
+  const draft = get('[data-sh-draft]'), single = get('[data-sh-single]')
   const choices = [...picker.querySelectorAll('[data-sh-choice]')]
   const status = (value, bad = false) => {
     note.textContent = value
     note.classList.toggle('share-error', bad)
   }
   function reset() {
+    pending?.abort()
+    finished = false
+    go.disabled = draft.disabled = sending || !chosen.length
     link.hidden = true
     link.removeAttribute('href')
-    status('在 HomeStation 确认可见范围并发布。')
+    status(!chosen.length ? '请先选择作品。' : chosen.length === 1
+      ? '在系统窗口中选择分享方式。' : '保存后可在草稿箱中继续编辑，不会自动发布。')
   }
   function show(index, scroll = true) {
     focus = Math.max(0, Math.min(index, chosen.length - 1))
@@ -115,7 +122,17 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
       b.querySelector('span').textContent = index >= 0 ? String(index + 1) : ''
     })
     get('[data-sh-all]').textContent = pool.length > imageCount ? '选择前 9 张' : '全选'
-    go.disabled = !chosen.length
+    const multiple = chosen.length > 1
+    go.hidden = multiple
+    draft.hidden = !multiple
+    single.hidden = !multiple && !album
+    single.textContent = album ? '返回原图集（' + album.rows.length + ' 张）' : '只选当前图'
+    const method = multiple
+      ? '系统分享限单张。整组原图和文案可按顺序保存到本人草稿箱。'
+      : '系统默认打开 HomeStation，点「返回」可选消息或链接。'
+    get('[data-sh-method]').textContent = chosen.length
+      ? (chosen.some((r) => r.pending) ? '会先同步到 OOD。' : '') + method + '原图保留文件信息，不附加配方。'
+      : '选一张使用系统分享，选多张保存到 HomeStation 草稿。'
     writer.selectionChanged()
     if (!chosen.length) togglePicker(true)
     show(focus)
@@ -127,6 +144,7 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
     render()
   }
   function toggle(row) {
+    album = null
     const at = chosen.indexOf(row)
     if (at < 0) {
       if (chosen.length === imageCount) return status('一条动态最多 9 张，请先移除一张。', true)
@@ -155,6 +173,7 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
   pick.onclick = () => togglePicker(picker.hidden)
   choices.forEach((b, i) => b.onclick = () => toggle(pool[i]))
   get('[data-sh-all]').onclick = () => {
+    album = null
     chosen.splice(0, chosen.length, ...pool.slice(0, imageCount))
     focus = 0
     render()
@@ -171,54 +190,61 @@ export function openShare({ os, library, name, ids, initialCaption, sync, prefer
     caption.dispatchEvent(new Event('input'))
     caption.focus()
   }
-  function closeTarget() {
-    if (target && !target.closed) target.close()
-    target = null
+  single.onclick = () => {
+    if (sending) return
+    if (album) {
+      chosen.splice(0, chosen.length, ...album.rows)
+      focus = album.focus
+      album = null
+    } else if (chosen.length > 1) {
+      album = { rows: [...chosen], focus }
+      chosen.splice(0, chosen.length, chosen[focus])
+      focus = 0
+    }
+    render()
   }
-  go.onclick = async () => {
-    if (sending || !chosen.length) return
+  const send = os.share()
+  async function submit(action) {
+    if (sending || finished || !chosen.length) return
     if (caption.value.length > textLimit) return status('文案超过 2000 字，请缩短后再试。', true)
     sending = true
     content.inert = true
-    go.disabled = true
-    reset()
+    go.disabled = draft.disabled = true
+    const attempt = new AbortController()
+    pending = attempt
+    const signal = AbortSignal.any([controller.signal, attempt.signal])
     try {
-      target = window.open('about:blank', '_blank')
-      if (target) {
-        target.opener = null
-        target.document.title = '正在打开 HomeStation'
-        target.document.body.textContent = '正在从 Flux 准备原图，请稍候…'
-      }
-      if (chosen.some((r) => library.rows.get(r.id)?.pending)) {
-        status('正在同步原图…')
-        await sync()
-      }
-      controller.signal.throwIfAborted()
-      const rows = shareRows(chosen, library)
-      const href = await os.share(rows, library, caption.value, status, controller.signal)
-      controller.signal.throwIfAborted()
-      if (target && !target.closed) {
-        target.location.replace(href)
-        target = null
-        status('已前往 HomeStation，请在发布页确认。')
-      } else {
-        status('图片已准备好。浏览器未打开新页，请点击下方链接。')
-        link.href = href
+      const result = await send(action, [...chosen], library, caption.value, sync, status, signal)
+      if (signal.aborted) return
+      finished = result.action !== 'cancelled'
+      if (result.action === 'draft') {
+        link.href = result.href
         link.hidden = false
+        status('图集和文案已保存为草稿。请在 HomeStation 确认可见范围并发布。')
+      } else {
+        status({
+          cancelled: '已取消分享，选图和文案已保留。',
+          handed_off: '已交给目标应用，请在那里核对可见范围或接收人，再确认发布或发送。',
+          link: '已创建分享链接，可在「我的内容」中管理。',
+        }[result.action])
       }
     } catch (e) {
-      closeTarget()
-      if (!controller.signal.aborted) status(e.message || '暂时无法分享，请稍后重试。', true)
+      if (!signal.aborted) {
+        finished = Boolean(e.uncertain)
+        status(e.message || '暂时无法分享，请检查系统状态。', true)
+      }
     } finally {
       sending = false
+      pending = null
       content.inert = false
-      go.disabled = false
+      go.disabled = draft.disabled = finished || !chosen.length
     }
   }
+  go.onclick = () => submit('share')
+  draft.onclick = () => submit('draft')
   dialog.onclose = () => {
     dialog.onclose = null
     controller.abort()
-    closeTarget()
     dialog.replaceChildren()
   }
   if (initialCaption) caption.value = initialCaption

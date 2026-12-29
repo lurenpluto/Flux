@@ -1,3 +1,5 @@
+import { connectFrame } from './system-share.js'
+import { workspace } from './workspace.js'
 import { readVote } from './serial.js'
 import { captionContent } from './caption.js'
 import { publisher, station } from './station.js'
@@ -17,10 +19,12 @@ export async function connect() {
   await buckyos.initBuckyOS(APP)
   const account = await buckyos.getAccountInfo()
   if (!account?.user_id) return { login: () => buckyos.login() }
-  return services(buckyos, bucket, account.user_id, ndn, ndm)
+  const sdk = await import('./sdk/app-frame.mjs').catch(() => null)
+  const frame = connectFrame(sdk, buckyos.getZoneHostName(), APP)
+  return services(buckyos, bucket, account.user_id, ndn, ndm, undefined, frame)
 }
 
-export function services(os, bucket, user, ndn, ndm, imaging) {
+export function services(os, bucket, user, ndn, ndm, imaging, frame) {
   const zone = os.getZoneHostName()
   const id = bucket.userBucketId(APP, user, 'series')
   async function check() {
@@ -191,7 +195,8 @@ export function services(os, bucket, user, ndn, ndm, imaging) {
     scope: JSON.stringify([zone, user, APP]),
     remote,
     ...remote && publisher(os, remote, check),
-    share: remote && station(os, remote, check),
+    workspace: remote && workspace(os, remote, check),
+    share: remote && station(os, remote, check, frame),
     async pull(known, receive) {
       const client = os.getBucketClient()
       let marker, failure

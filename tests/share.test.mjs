@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { composerLink, seriesImages, shareRows, station } from '../web/station.js'
+import { draftLink, imageRequest, seriesImages, shareRows, station } from '../web/station.js'
 
 const name = '猫与云鲸'
 const image = (i, batch = 'a') => ({
@@ -33,48 +33,118 @@ test('分享前核对原图、版本和冲突，允许刚刚完成同步的本�
   assert.throws(() => shareRows([row], library), /冲突/)
 })
 
-test('发布链接只预填原图与文案，遵守原生图数、长度、媒体和 Zone 限制', () => {
-  const rows = Array.from({ length: 9 }, (_, i) => image(i + 1))
-  const link = (items, caption = '', zone = 'example.test:3180') => composerLink(zone, 'https:', items, caption)
-  const url = link(rows, '  文案#+?&\n🌠 ')
-  assert.equal(url.origin + url.pathname, 'https://example.test:3180/homestation')
-  assert.deepEqual(JSON.parse(url.searchParams.get('compose')), {
-    text: '文案#+?&\n🌠',
-    attachments: rows.map((r, i) => ({
-      kind: 'image', name: 'Flux-0' + (i + 1) + '.webp', object: r.file.obj_id, status: 'uploaded',
-    })),
+test('分享请求只带成品和文案，不接受多图、视频、旧附件或超限输入', () => {
+  const request = imageRequest([image(1)], '  文案#+?&\n🌠 ')
+  assert.deepEqual(request, {
+    source: { kind: 'object-id', objectId: image(1).file.obj_id },
+    title: 'Flux-01.webp', caption: '文案#+?&\n🌠', preferred: 'homestation',
   })
-  for (const items of [[], rows.concat(image(1, 'b')), [{ ...image(1), file: image(1).rev }]]) {
-    assert.throws(() => link(items))
+  for (const bad of [[], [image(1), image(2)], { compose: { attachments: [image(1)] } },
+    [{ ...image(1), file: image(2).rev }], [{ ...image(1), picture: { mime: 'video/mp4' } }]]) {
+    assert.throws(() => imageRequest(bad, ''))
   }
-  assert.throws(() => link(rows, '字'.repeat(2001)))
-  assert.throws(() => link(rows, '', 'other.test/redirect'))
+  assert.throws(() => imageRequest([image(1)], 'a'.repeat(2001)))
+  assert.throws(() => draftLink('bad/path', 'draft'))
+  assert.throws(() => draftLink('zone.local', '?compose'))
 })
 
-test('只登记所选原图，每个对象一次，登记失败、账号变化或取消时停止', async () => {
-  globalThis.location = { protocol: 'https:' }
-  try {
-    const rows = [image(2), image(2, 'b'), image(1)]
-    const calls = []
-    const controller = new AbortController()
-    let response = (args) => ({ ...args, object: rows[0].file })
-    const os = { getServiceRpcClient: (service) => ({ call: (method, args) => {
-      calls.push([service, method, args])
-      return response(args)
-    } }) }
-    const remote = { author: { zone: 'zone.test' }, verifyPicture: (row) => calls.push(row.id) }
-    const run = (check = () => {}) => station(os, remote, check)(rows, state(rows), '', () => {}, controller.signal)
-    assert.match(await run(), /^https:\/\/zone.test\/homestation/)
-    const registration = (row) => ['homestation', 'object.register', { objId: row.file.obj_id }]
-    assert.deepEqual(calls, [rows[0].id, registration(rows[0]), rows[1].id, rows[2].id, registration(rows[2])])
-    response = (args) => ({ ...args, object: { mime: 'video/mp4', size: 120 } })
-    await assert.rejects(run(), /不一致/)
-    response = () => { throw Error('forbidden') }
-    await assert.rejects(run(), /原图读取权限/)
-    await assert.rejects(run(() => { throw Error('账号变化') }), /账号变化/)
-    controller.abort()
-    await assert.rejects(run(), { name: 'AbortError' })
-  } finally {
-    delete globalThis.location
+function setup(n = 1) {
+  const rows = Array.from({ length: n }, (_, i) => image(i + 1))
+  const library = state(rows)
+  const calls = []
+  const controller = new AbortController()
+  let draft
+  const response = {
+    token: 'first',
+    verify: () => {},
+    open: () => ({ action: 'handed_off', shareId: 'delivery' }),
+    get: () => draft,
+    prepare: () => {},
+    register: ({ objId }) => ({ objId, object: rows[0].file }),
   }
+  const handlers = {
+    'object.register': (arg) => response.register(arg),
+    'drafts.save': (arg) => (draft = { ...arg.draft, id: 'draft-123', state: 'draft' }),
+    'drafts.get': () => response.get(),
+  }
+  const os = { getServiceRpcClient: () => ({ call(method, params) {
+    calls.push({ method, params })
+    return handlers[method](params)
+  } }) }
+  const remote = { author: { zone: 'zone.test' }, verifyPicture: (row) => response.verify(row) }
+  const send = station(os, remote, async () => ({ session_token: response.token }), async () => {
+    response.prepare()
+    return (params) => {
+      calls.push({ method: 'shareContent', params })
+      return response.open()
+    }
+  })()
+  const submit = (action = 'share') => send(action, rows, library, '配文', () => calls.push('sync'), () => {}, controller.signal)
+  return { submit, controller, response, calls, rows, library }
+}
+
+test('系统回执严格区分链接、交接和取消，不登记附件，不展示短 ID 或底层错误', async () => {
+  for (const action of ['link', 'handed_off', 'cancelled']) {
+    const { submit, response, calls } = setup()
+    response.open = () => ({ action, shareId: 'private' })
+    assert.deepEqual(await submit(), { action })
+    assert.deepEqual(calls, [{ method: 'shareContent', params: imageRequest([image(1)], '配文') }])
+  }
+  for (const answer of [null, {}, { action: 'link' }, { action: 'handed_off', shareId: ' ' }, { action: 'sent' }, Error('secret')]) {
+    const { submit, response } = setup()
+    response.open = () => { if (answer instanceof Error) throw answer; return answer }
+    await assert.rejects(submit(), (e) => e.uncertain && /未确认/.test(e.message) && !e.message.includes('secret'))
+  }
+})
+
+test('不支持系统分享时不启动同步，提交期间拒绝双击，旧会话和失效预览不继续交接', async () => {
+  const unsupported = setup()
+  unsupported.rows[0].pending = true
+  unsupported.response.prepare = () => { throw Error('未支持') }
+  await assert.rejects(unsupported.submit(), /未支持/)
+  assert.equal(unsupported.calls.length, 0)
+  const busy = setup()
+  const first = busy.submit()
+  await assert.rejects(busy.submit(), /准备分享/)
+  await first
+  assert.equal(busy.calls.length, 1)
+  for (const reason of ['account', 'conflict', 'abort']) {
+    const { response, controller, submit, library, rows, calls } = setup()
+    response.verify = () => {
+      if (reason === 'account') response.token = 'second'
+      if (reason === 'conflict') library.conflicts.set(rows[0].id, {})
+      if (reason === 'abort') controller.abort()
+    }
+    await assert.rejects(submit())
+    assert.equal(calls.length, 0)
+  }
+  const late = setup()
+  late.response.open = () => { late.response.token = 'relogin'; return { action: 'link', shareId: 'private' } }
+  await assert.rejects(late.submit(), /未确认/)
+})
+
+test('多张不走系统分享，明确存草稿后回读图序，失败不降级到发布或纯文字', async () => {
+  const { submit, calls, rows } = setup(9)
+  await assert.rejects(submit(), /一次只/)
+  assert.equal(calls.length, 0)
+  rows.reverse()
+  assert.deepEqual(await submit('draft'), { action: 'draft', href: 'https://zone.test/homestation?draft=draft-123' })
+  assert.deepEqual(calls.map((c) => c.method), [...Array(9).fill('object.register'), 'drafts.save', 'drafts.get'])
+  const { input } = calls.at(-2).params.draft
+  assert.deepEqual(input.attachments.map((a) => a.object), rows.map((r) => r.file.obj_id))
+  assert.equal(input.zoneFeed, false)
+  assert.equal(input.text, '配文')
+  const rejected = setup(2)
+  rejected.response.register = () => { throw Error('permission_denied') }
+  await assert.rejects(rejected.submit('draft'), /权限/)
+  assert.equal(rejected.calls.length, 1)
+  const changed = setup(2)
+  changed.response.get = () => ({ id: 'draft-123', state: 'draft', input: { text: '配文', attachments: [] } })
+  await assert.rejects(changed.submit('draft'), /未确认/)
+  const broken = setup(2)
+  broken.response.get = () => {
+    const attachments = broken.rows.map((r) => ({ kind: 'image', status: 'failed', object: r.file.obj_id }))
+    return { id: 'draft-123', state: 'draft', input: { text: '配文', attachments } }
+  }
+  await assert.rejects(broken.submit('draft'), /未确认/)
 })

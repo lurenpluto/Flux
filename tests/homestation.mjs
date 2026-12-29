@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
+import { fixtureSession } from './fixture-session.mjs'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -9,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { bucket, buckyos } from '../dist/sdk/browser.mjs'
-import { composerLink, publisher } from '../web/station.js'
+import { station, publisher } from '../web/station.js'
 import { fullPoem } from '../web/daily-poem.js'
 import { poems } from '../web/poems.js'
 
@@ -47,11 +48,14 @@ try {
   await mkdir(path('files'))
   await mkdir(path('station'))
   await writeFile(path('specs.json'), JSON.stringify(specs))
+  const user = 'alice', did = 'did:bns:alice'
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const token = fixtureSession(privateKey, app, user, true)
+  await writeFile(path('auth.json'), JSON.stringify({ public_key: publicKey.export({ format: 'jwk' }).x, zone_owner: user }))
   const store = await launch(nfs, (address) => [
     '--data-dir', path('state'), '--export', 'home=' + path('files'), '--named-store', path('objects'),
     '--bucket-specs', path('specs.json'), '--listen', address, '--log-level', 'error',
   ])
-  const user = 'alice', did = 'did:bns:alice', token = 'fixture'
   const config = {
     owner: did, user, zone: 'flux.test', nfs_server: store, workers: false, spider: false,
     private_key_pem: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }),
@@ -81,7 +85,7 @@ try {
     assert.equal(registered.objId, obj_id)
     assert.equal(registered.object.mime, mime)
     assert.equal(registered.object.size, bytes.length)
-    targets.set(obj_id, target.key)
+    targets.set(obj_id, { ...target, name })
     return { id: crypto.randomUUID(), picture: { mime }, file: { obj_id, mime, size: bytes.length } }
   }
   for (const scene of ['snow', 'canal', 'coast', 'train']) {
@@ -89,6 +93,45 @@ try {
     rows.push(await upload(name, 'image/webp', await readFile('web/scenes/' + name)))
   }
   console.log('PASS 独立 NFS 和 HomeStation 确认四张 Flux 原图的对象 ID、类型与大小')
+  const text = '四季的旅途 🌿 #Flux'
+  const selection = rows.map((r, index) => ({
+    ...r, kind: 'series', name: '旅途', rev: { obj_id: r.id }, picture: { ...r.picture, index, batch: 'demo' },
+  }))
+  const send = station({ getServiceRpcClient: () => ({
+    call: (method, params) => rpc.call(method, method === 'object.register'
+      ? { ...params, key: targets.get(params.objId).key } : params),
+  }) }, { author: { zone: 'flux.test' }, verifyPicture: async () => {} }, async () => ({ session_token: token }))()
+  const draft = await send('draft', selection, {
+    rows: new Map(selection.map((r) => [r.id, r])), conflicts: new Map(),
+  }, text, null, () => {}, new AbortController().signal)
+  if (process.argv.includes('--window')) {
+    const { shareWindow } = await import('./share-window.mjs')
+    const endpoint = await launch(nfs, (address) => [
+      '--data-dir', path('share'), '--export', 'home=' + path('files'), '--named-store', path('share-objects'),
+      '--debug-api', '--auth-test-config', path('auth.json'),
+      '--bucket-specs', path('specs.json'), '--listen', address, '--log-level', 'error',
+    ])
+    const scoped = new bucket.BucketClient(new buckyos.kRPCClient(endpoint + '/kapi/nfs-server', token), {
+      dataPlaneBase: endpoint, sessionTokenProvider: () => token,
+    })
+    const pictures = rows.map((row) => row.file.obj_id)
+    for (const id of pictures) {
+      const { name } = targets.get(id)
+      const source = await scoped.putBytes(assets, name, await readFile('web/scenes/' + name), {
+        contentType: 'image/webp', if_none_match: '*',
+      })
+      assert.equal(source.obj_id, id)
+      const response = await fetch(backend + '/home/' + user + '/objects/' + encodeURIComponent(id) + '/ref', {
+        headers: { authorization: 'Bearer ' + token },
+      })
+      assert.equal(response.status, 200)
+      const { bucketId, key, version } = await response.json()
+      const mirror = await scoped.copy({ src_bucket_id: assets, src_key: name, dst_bucket_id: bucketId, dst_key: key })
+      assert.equal(mirror.version, version)
+    }
+    const album = { query: new URL(draft.href).search, text, pictures }
+    await shareWindow({ endpoint, token, user, app, source: rows[0].file, backend, album })
+  }
   const sdk = process.env.BUCKYOS_SDK_TOOL || '/opt/buckyos/libexec/buckyos-tool'
   await mkdir(output, { recursive: true })
   execFileSync(process.env.FLUX_DENO || join(sdk, 'runtime/deno'), [
@@ -123,9 +166,10 @@ try {
     }
     return route.continue()
   })
-  const text = '四季的旅途 🌿 #Flux'
-  const url = composerLink(new URL(ui).host, 'http:', rows, text)
-  url.searchParams.set('hsDevToken', token)
+  const url = new URL('/homestation' + new URL(draft.href).search, ui)
+  assert.deepEqual([...url.searchParams.keys()], ['draft'])
+  await page.addInitScript((token) => localStorage.setItem('homestation.dev', JSON.stringify({ token })), token)
+  console.log('PASS HomeStation 保存并回读本人私有图集草稿，跳转地址仅含草稿 ID')
   const get = (key) => page.getByTestId('hs-' + key)
   page.on('pageerror', (e) => console.error(e.message.slice(0, 180)))
   await page.goto(url.href)
@@ -176,7 +220,7 @@ try {
   const service = {
     getServiceRpcClient: () => ({
       async call(method, params) {
-        if (method === 'object.register') params = { ...params, key: targets.get(params.objId) }
+        if (method === 'object.register') params = { ...params, key: targets.get(params.objId).key }
         if (method === 'publish.create') posts.push(params)
         return await rpc.call(method, params)
       },

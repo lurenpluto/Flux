@@ -62,7 +62,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.6.4')
+        assert.equal(info.version, '0.7.1')
         for (
           const path of [
             '/',
@@ -128,7 +128,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.6.4 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.7.1 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const originalPlan = createPlan(

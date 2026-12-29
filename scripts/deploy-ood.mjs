@@ -51,9 +51,9 @@ async function run(args) {
   return response.data
 }
 
-export async function authenticate({ fluxUser = false } = {}) {
+export async function authenticate({ fluxUser = false, shareTest = false } = {}) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
-    throw Error('请在本机交互终端运行 npm run ' + (fluxUser ? 'test:notify' : 'deploy') + '，密码将隐藏输入')
+    throw Error('请在本机交互终端运行 npm run ' + (shareTest ? 'test:share' : fluxUser ? 'test:notify' : 'deploy') + '，密码将隐藏输入')
   }
   const { buckyos, VerifyHubClient } = await import('/opt/buckyos/libexec/buckyos-tool/dist/node.mjs')
   const output = new Writable({
@@ -63,13 +63,14 @@ export async function authenticate({ fluxUser = false } = {}) {
   })
   const prompt = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 })
   prompt.once('SIGINT', () => controller.abort())
-  let hash, nonce
+  let hash, nonce, desktopHash
   try {
     process.stderr.write('BuckyOS ' + owner + ' 登录密码（输入不显示） ')
     const password = await prompt.question('', { signal })
     if (!password) throw Error('密码不能为空')
     nonce = Date.now()
     hash = buckyos.hashPassword(owner, password, nonce)
+    if (shareTest) desktopHash = buckyos.hashPassword(owner, password, nonce + 1)
   } finally {
     prompt.close()
     process.stdin.pause()
@@ -89,6 +90,13 @@ export async function authenticate({ fluxUser = false } = {}) {
       username: owner, password: hash, login_nonce: nonce, target: { kind: 'app', app_instance_id: instance },
     })
     if (!result.session_token || result.user_info?.user_id !== owner) throw Error('Flux 会话不匹配')
+    if (shareTest) {
+      const ui = await hub.loginByPassword({
+        username: owner, password: desktopHash, login_nonce: nonce + 1, target: { kind: 'system', service_id: 'control-panel' },
+      })
+      if (!ui.session_token || ui.user_info?.user_id !== owner) throw Error('Desktop 会话不匹配')
+      return { token: result.session_token, desktop: ui.session_token, owner, zone }
+    }
     return { token: result.session_token, owner, zone }
   }
   const auth = await hub.sudoByPassword({
@@ -208,7 +216,14 @@ export async function probe() {
       ['story.js', 'storyBrief'],
       ['video.js', 'videoPlan'],
       ['film.js', 'filmStudio'],
+      ['director-ui.js', 'openDirector'],
+      ['director.js', 'directorOperations'],
+      ['workspace.js', 'asset.import_object'],
+      ['director.css', 'dr-screen'],
       ['share.js', 'openShare'],
+      ['system-share.js', 'sysdlg/share'],
+      ['station.js', 'drafts.save'],
+      ['sdk/app-frame.mjs', 'shareContent'],
       ['caption.js', 'captionPlan'],
       ['caption-ui.js', 'captionWriter'],
       ['station.js', 'publish.create'],

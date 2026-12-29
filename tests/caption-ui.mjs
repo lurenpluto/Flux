@@ -174,7 +174,7 @@ export async function captionUI(a) {
   const caption = drafts[2] + '\n#故事 & 光'
   await field.fill(caption)
   assert(await get('[data-caption-undo]').isHidden())
-  assert.equal(await p.evaluate(() => globalThis.stationCalls.length), 2)
+  assert.equal(await p.evaluate(() => globalThis.stationCalls.length), 0)
   assert.equal(await p.evaluate(() => globalThis.captions.length), 5)
   await p.evaluate(() => globalThis.restoreWriter())
   await p.setViewportSize(screen)
