@@ -9,6 +9,14 @@ const out = join(root, 'dist')
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'sdk'), { recursive: true })
 await cp(join(root, 'web'), out, { recursive: true })
+const { version } = JSON.parse(await readFile(join(root, 'dapp_meta/app.json'), 'utf8'))
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('无效的 Flux 版本号')
+async function stampVersion(path) {
+  const template = await readFile(path, 'utf8')
+  if (!template.includes('__FLUX_VERSION__')) throw Error('缺少版本标记 ' + path)
+  await writeFile(path, template.replaceAll('__FLUX_VERSION__', version))
+}
+await stampVersion(join(out, 'index.html'))
 await copyFile(join(root, 'service/fonts/coverage.bin'), join(out, 'flux-song.bin'))
 const done = new Set()
 async function include(name) {
@@ -36,6 +44,7 @@ for (const name of ['index.mjs', 'index_bg.wasm']) {
 await mkdir(join(bundle, 'sdk'), { recursive: true })
 await cp(out, join(bundle, 'web'), { recursive: true })
 await cp(join(root, 'service'), join(bundle, 'service'), { recursive: true })
+await stampVersion(join(bundle, 'service/site.js'))
 await copyFile(join(root, 'main.ts'), join(bundle, 'main.ts'))
 await writeFile(join(bundle, 'deno.json'), '{"lock":false}\n')
 const dist = join(sdk, 'dist')

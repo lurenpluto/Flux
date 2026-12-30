@@ -17,7 +17,7 @@ export function website(status) {
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
     }
-    if (path === '/runtime.json') return Response.json({ version: '0.7.4', scheduler: status() }, { headers })
+    if (path === '/runtime.json') return Response.json({ version: '__FLUX_VERSION__', scheduler: status() }, { headers })
     const file = path === '/' ? 'index.html' : path.slice(1)
     const type = file === 'flux-song.bin' ? 'application/octet-stream' : types[file.split('.').pop()]
     if (type && /^(?:scenes\/|sdk\/)?[a-zA-Z0-9_-]+\.[a-z]+$/.test(file)) {

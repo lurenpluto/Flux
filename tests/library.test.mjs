@@ -181,3 +181,54 @@ test('重命名一次更新本机全部版本，保留对象来源，失败不�
   assert.equal(other.rows.get(ids[0]).name, '远山')
   await assert.rejects(first.renameSeries('秋山', '新名'), /冲突/)
 })
+
+test('冷启动最多并行读取四条，途中打开的作品优先，已在本机修改的记录留到下轮', async () => {
+  const { device, server, remote } = fixture()
+  const ids = Array.from({ length: 12 }, () => crypto.randomUUID())
+  for (const [i, id] of ids.entries()) {
+    server.set(id, { id, kind: 'history', date: i, recipe: fromIdea('远端'), star: false, rev: { version: 1, obj_id: id } })
+  }
+  const reads = []
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const reader = device([], {
+    async read(id) {
+      reads.push(id)
+      if (reads.length === 4) started.resolve()
+      await gate.promise
+      return remote.read(id)
+    },
+  })
+  const syncing = reader.sync()
+  await started.promise
+  assert.deepEqual(reads, ids.slice(0, 4))
+  reader.priority = [ids[11], ids[10]]
+  await reader.edit({ ...server.get(ids[8]), star: true })
+  gate.resolve()
+  await syncing
+  assert.deepEqual(reads.slice(4, 6), [ids[11], ids[10]])
+  assert.equal(reads.includes(ids[8]), false)
+  assert.equal(new Set(reads).size, 11)
+  assert.equal(reader.rows.get(ids[8]).pending, true)
+  assert.equal(reader.rows.get(ids[8]).star, true)
+  await reader.sync()
+  assert.ok(reader.conflicts.has(ids[8]))
+})
+
+test('并行读取遇到权限错误时停止派发，并等待已发出的读取结束', async () => {
+  const { device, server, remote } = fixture()
+  const ids = Array.from({ length: 9 }, () => crypto.randomUUID())
+  for (const id of ids) server.set(id, { id, kind: 'series', deleted: true, rev: { version: 1, obj_id: id } })
+  const reads = []
+  const reader = device([], {
+    async read(id) {
+      reads.push(id)
+      if (id === ids[0]) throw Object.assign(Error('禁止读取'), { code: 'permission_denied' })
+      await new Promise((resolve) => setImmediate(resolve))
+      return remote.read(id)
+    },
+  })
+  await assert.rejects(reader.sync(), /禁止读取/)
+  assert.deepEqual(reads, ids.slice(0, 4))
+  assert.equal(reader.rows.size, 3)
+})

@@ -85,6 +85,7 @@ function refresh(row, syncing = false) {
   if (!change || change.kind === 'series' || change.kind === 'history') records = library.records
   if (!change || change.kind === 'scene') $('#scene-total').textContent = library.scenes.length || ''
   painter?.refresh()
+  if (tab === 'daily') daily?.updateArtwork(row)
   if (row?.id === 'draft' && library.rows.get('draft')?.recipe === row.recipe) {
     d = row.recipe
     snapshot = row.snapshot
@@ -101,6 +102,11 @@ function refresh(row, syncing = false) {
       libraryTimer ??= setTimeout(drawLibrary, 350)
     } else drawLibrary()
   } else if (tab === 'studio' && (!row || row.id === snapshot)) refreshPrompt()
+}
+function prioritize(ids) {
+  if (!library) return
+  library.priority = ids
+  if (!busy && ids.some((id) => !library.rows.has(id))) schedule(0)
 }
 function schedule(delay = 550) {
   if (!os.remote || !library || library.error || library.waiting) return
@@ -592,7 +598,10 @@ async function boot() {
     warn(e)
     $('[data-act="film"]').disabled = true
   }
-  daily = dailyUI({ os, library, preference, navigate, synchronize, share, toast: ui.toast, copy: ui.copy, newScene: poetry.newScene })
+  daily = dailyUI({
+    os, library, preference, navigate, synchronize, prioritize, share,
+    toast: ui.toast, copy: ui.copy, newScene: poetry.newScene,
+  })
   $('#loading').hidden = true
   navigate(daily.deepLink ? 'daily' : 'studio')
   status()

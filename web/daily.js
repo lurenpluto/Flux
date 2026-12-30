@@ -442,12 +442,27 @@ export function dailyStore({ known, call, encode, register, objects, read }) {
     }
     return structuredClone(doc)
   }
+  const maxReaders = 4
+  const waiting = []
+  let readers = 0
+  async function listed(item) {
+    if (readers < maxReaders) readers++
+    else await new Promise((resolve) => waiting.push(resolve))
+    try {
+      return await get(item.key, item)
+    } finally {
+      if (waiting.length) waiting.shift()()
+      else readers--
+    }
+  }
   async function list(prefix) {
     const results = []
     let marker
     do {
       const page = await call('listObjects', objects, { prefix, limit: 100, start_after: marker })
-      for (const item of page.items) results.push(await get(item.key, item))
+      for (let i = 0; i < page.items.length; i += maxReaders) {
+        results.push(...await Promise.all(page.items.slice(i, i + maxReaders).map(listed)))
+      }
       if (marker && page.next_start_after && page.next_start_after <= marker) throw Error('计划分页异常')
       marker = page.next_start_after
     } while (marker)

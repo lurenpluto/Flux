@@ -125,6 +125,7 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
   const series = bucket.userBucketId(app, user, 'series')
   const client = os.getBucketClient()
   const images = new Map()
+  const downloading = new Map()
   const endpoint = bucket.bucketDataPlaneBase(os.getZoneServiceURL('nfs-server'))
   const encode = (doc) => {
     const [id, text] = ndn.buildNamedObjectByJson('jobj', doc)
@@ -216,6 +217,17 @@ export function objectStore(os, bucket, ndn, author, check, ndm) {
     const key = 'images/' + asset.sha256 + '.jpg'
     const cached = images.get(asset.sha256)
     if (cached?.asset.obj_id === asset.obj_id && cached.asset.size === asset.size) return cached.photo
+    const pending = downloading.get(asset.sha256)
+    if (pending?.asset.obj_id === asset.obj_id && pending.asset.size === asset.size) return pending.request
+    const request = readImage(asset, existing, key)
+    downloading.set(asset.sha256, { asset, request })
+    try {
+      return await request
+    } finally {
+      if (downloading.get(asset.sha256)?.request === request) downloading.delete(asset.sha256)
+    }
+  }
+  async function readImage(asset, existing, key) {
     const location = existing ?? await findMedia(key) ?? await locate(series, hiddenKey(key))
     if (location?.binding.obj_id !== asset.obj_id) throw Error('参考图对象 ID 不匹配')
     const bytes = await bytesAt(location)

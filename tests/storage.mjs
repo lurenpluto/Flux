@@ -218,6 +218,17 @@ async function suite() {
   const assets = bucket.userBucketId(app, user, 'assets')
   assert.equal((await client.listObjects(assets, { prefix: 'images/' })).items.length, 0)
   assert.equal((await client.listObjects(oldBucket, { prefix: 'media/v1/images/' })).items.length, 1)
+  const probe = clientFor(token)
+  const fetchObject = probe.fetchObject.bind(probe)
+  let photoReads = 0
+  probe.fetchObject = async (bucketId, path, ...args) => {
+    if (path.startsWith('media/v1/images/')) photoReads++
+    return fetchObject(bucketId, path, ...args)
+  }
+  const parallel = api(probe).remote
+  const copies = await Promise.all([history, saved].map((entry) => parallel.read(entry.id, b.rows.get(entry.id).rev)))
+  assert.equal(photoReads, 1)
+  assert.ok(copies.every((copy) => copy.recipe.photo === photo))
   const workId = b.rows.get(saved.id).rev.obj_id
   const work = await (await client.fetchObject(objects, 'works/' + workId)).json()
   assert.equal(String(ndn.buildNamedObjectByJson('jobj', work)[0]), workId)

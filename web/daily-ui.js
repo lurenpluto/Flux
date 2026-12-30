@@ -327,7 +327,7 @@ function editor({ rows, row, store, preference, created, os, current }) {
   dialog.scrollTop = 0
 }
 
-export function dailyUI({ os, library, preference, navigate, synchronize, toast, share, copy, newScene }) {
+export function dailyUI({ os, library, preference, navigate, synchronize, prioritize, toast, share, copy, newScene }) {
   const host = $('#daily')
   const store = os.remote?.daily
   const records = () =>
@@ -337,6 +337,8 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
   const find = (id) => library?.rows.get(id)
   const deepLink = dailyTarget(location.search)
   let cards = [], timer, revision = '', active = false, sequence = 0, working = false, focus = deepLink
+  let refreshing = false
+  const artId = (r) => r.card?.work ? r.card.id : r.image.id
   const today = (p) => localTime(p.zone).day
   const warn = (e) =>
     toast(e.code === 'precondition_failed' ? '计划已在另一台设备更新，请刷新后重试' : e.message || '操作失败')
@@ -464,7 +466,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     page()
   }
   function runCard(r, p, featured = false) {
-    const row = find(r.card?.work ? r.card.id : r.image.id)
+    const row = find(artId(r))
     const canOpen = r.work && row?.picture && !row.deleted && row.rev?.obj_id === (r.card?.work || r.work)
     const stats = meteredCalls(r)
     const hasOutput = r.pickInstruction || r.instruction || r.fields || r.image.prompt || r.caption
@@ -507,7 +509,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     }
       ${r.error ? `<p class="dl-error">${esc(errorTitle(r))}</p>` : ''}
       ${r.archiveError || r.card?.archiveError ? '<p class="sub">保存时未能更新图片目录，可在「我的系列」中整理作品目录。</p>' : ''}
-      ${r.work && !canOpen ? '<p class="sub">作品尚未同步或已移除</p>' : ''}
+      ${r.work && !canOpen ? `<p class="sub">${row?.deleted ? '作品已移除' : row ? '作品版本已变化' : '等待同步作品…'}</p>` : ''}
       <div class="dl-ops">${featured && r.episode ? action('chapters', '翻阅连载', 'story') : ''}${
       canOpen && (!r.card || r.card.work) ? action('share', r.publication ? '再次分享' : '分享', 'share') : ''
     }${r.caption ? action('copy', r.poem ? '复制全诗' : '复制文案', 'copy') : ''}
@@ -517,6 +519,13 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       stats.length ? ' · ' + usageLabel(stats.map((c) => c.usage)) : ''
     }${icon('next')}</button></div>
     </article>`
+  }
+  function planCover(p) {
+    const sourceRow = find(p.source)
+    const cover = sourceRow?.rev?.obj_id === p.work
+      ? p.poetry ? sourceRow.photo : sourceRow.cover || source(sourceRow.recipe)
+      : ''
+    return cover ? `<img alt="" src="${esc(cover)}">` : icon('loop')
   }
   function card({ p, runs }) {
     const day = today(p)
@@ -528,16 +537,12 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     const past = runs.filter((r) => r !== current || !r.work)
     const latest = lastEpisode(p, runs)
     const last = past[0] && (past[0].state !== 'done' || past[0] === latest) ? past.shift() : null
-    const sourceRow = find(p.source)
-    const cover = sourceRow?.rev?.obj_id === p.work
-      ? p.poetry ? sourceRow.photo : sourceRow.cover || source(sourceRow.recipe)
-      : ''
     const canRun = active && !ended && !current && !outstanding && !atLimit(p, runs, day)
     const amount = runs.filter((r) => r.work).length
     const cadence = p.days.length === 7 ? '每天' : '每周' + p.days.map((i) => weekdays[i]).join('、')
     return `<section class="paper dl-plan" data-plan="${p.id}">
       <div class="dl-header"><div class="dl-top">
-        <div class="dl-thumb">${cover ? `<img alt="" src="${esc(cover)}">` : icon('loop')}</div>
+        <div class="dl-thumb">${planCover(p)}</div>
         <div><h2>${esc(p.name)}</h2>
         <div class="sub">${cadence} ${p.time} · ${esc(p.zone)} <span>· 已出图 ${amount} 幅</span></div></div>
         <span class="dl-chip ${!ended && active ? 'on' : ''}">${
@@ -717,27 +722,65 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       }
     }
   }
+  function updateArtwork(row) {
+    if (!active || !row || !library?.priority.includes(row.id)) return
+    for (const { p, runs } of cards) {
+      if (row.id === p.source) {
+        const thumb = host.querySelector(`.dl-plan[data-plan="${p.id}"] .dl-thumb`)
+        if (thumb) thumb.innerHTML = planCover(p)
+      }
+      for (const r of runs) {
+        if (!r.work || artId(r) !== row.id) continue
+        const node = document.getElementById('run-' + r.image.id)
+        if (!node) continue
+        const expanded = new Set([...node.querySelectorAll('details[open]')].map((el) => el.dataset.log))
+        const selected = node.classList.contains('dl-focus')
+        node.outerHTML = runCard(r, p, node.classList.contains('dl-featured'))
+        const next = document.getElementById('run-' + r.image.id)
+        for (const el of next.querySelectorAll('details')) el.open = expanded.has(el.dataset.log)
+        if (selected) next.classList.add('dl-focus')
+      }
+    }
+  }
+  function prioritizeArt() {
+    const outputs = cards.flatMap(({ runs }) => runs.filter((r) => r.work))
+      .sort((a, b) => b.day.localeCompare(a.day))
+    const target = outputs.find((r) => r.image.id === deepLink)
+    const latest = cards.map(({ runs }) => runs.find((r) => r.work)).filter(Boolean)
+      .sort((a, b) => b.day.localeCompare(a.day))
+    prioritize([...new Set([
+      ...(target ? [artId(target)] : []),
+      ...latest.map(artId),
+      ...cards.map(({ p }) => p.source),
+      ...outputs.map(artId),
+    ])])
+  }
   async function refresh(force = false) {
+    if (refreshing && !force) return
     const seq = ++sequence
     if (!store) return draw()
+    refreshing = true
     try {
-      const plans = await store.plans()
-      const data = await Promise.all(plans.map(async (p) => ({ p, runs: await store.runs(p) })))
-      const runtime = await fetch('./runtime.json', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+      const status = fetch('./runtime.json', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
         .then((r) => r.json()).then((r) =>
           ['ready', 'checking', 'starting'].includes(r.scheduler) ? r.scheduler : 'unavailable'
         ).catch(() => 'unavailable')
+      const plans = await store.plans()
+      if (seq !== sequence || !active) return
+      const data = await Promise.all(plans.map(async (p) => ({ p, runs: await store.runs(p) })))
+      const runtime = await status
       if (seq !== sequence || !active) return
       cards = data.sort((a, b) => b.p.since - a.p.since)
+      const available = records()
       const key = [
         runtime === 'unavailable',
         Math.floor(Date.now() / 60000),
-        records().length,
-        ...cards.flatMap((
-          { p, runs },
-        ) => [p.rev.obj_id, ...runs.flatMap((r) => [r.rev.obj_id, find(r.card?.work ? r.card.id : r.image.id)?.rev?.obj_id])]),
+        !!available.length,
+        available.some((r) => r.picture),
+        ...cards.flatMap(({ p, runs }) => [p.rev.obj_id, ...runs.map((r) => r.rev.obj_id)]),
       ].join('/')
       if (force || key !== revision) {
+        prioritizeArt()
         draw(runtime)
         for (const card of cards) void showAnswer(card, seq)
       }
@@ -749,6 +792,8 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       }</section>`
       revision = ''
       warn(e)
+    } finally {
+      if (seq === sequence) refreshing = false
     }
   }
   async function change(b) {
@@ -757,7 +802,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     if (name === 'new') return create()
     if (name === 'poetry') return create(null, true)
     if (name === 'refresh') {
-      await synchronize()
+      void synchronize()
       return refresh(true)
     }
     const { p, runs } = cards.find((c) => c.p.id === b.closest('[data-plan]').dataset.plan)
@@ -869,10 +914,15 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
     poetry: (id) => create(id, true),
     archive,
     deepLink,
+    updateArtwork,
     enter(show) {
       active = show
       clearInterval(timer)
-      if (!show) return
+      if (!show) {
+        prioritize([])
+        return
+      }
+      if (focus) prioritize([focus])
       if (!host.children.length) host.innerHTML = '<p role="status">正在读取创作计划…</p>'
       void refresh(true)
       if (store) {

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { serve } from '../scripts/serve.mjs'
 import { cardUI } from './card-ui.mjs'
 import { libraryUI } from './library-ui.mjs'
+import { dailyLoadUI } from './daily-load-ui.mjs'
 import { poetryUI } from './poetry-ui.mjs'
 import { scenes } from '../web/catalog.js'
 
@@ -25,6 +26,7 @@ const origin = 'http://127.0.0.1:' + server.address().port
 const errors = []
 try {
   await libraryUI(browser, origin)
+  await dailyLoadUI(browser, origin)
   const p = await browser.newPage({
     viewport: { width: 1440, height: 960 },
     permissions: ['clipboard-read', 'clipboard-write'],
@@ -64,6 +66,8 @@ try {
   }
   await p.goto(origin)
   await el('.field').first().waitFor()
+  const { version } = JSON.parse(await readFile('dapp_meta/app.json', 'utf8'))
+  assert.equal(await el('.brand small').textContent(), 'v' + version)
   await snap('studio')
   const first = await prompt()
   assert.match(first, /厚涂油画/)

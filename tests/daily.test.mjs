@@ -5,6 +5,7 @@ import {
   canChangeModel,
   canRetry,
   createPlan,
+  dailyStore,
   dailyTarget,
   due,
   localTime,
@@ -1120,4 +1121,33 @@ test('互动选择校验来源与截止时间，不能把普通执行记录改�
   assert.throws(() => runKey({ ...r, askUntil: r.askUntil + 1 }), /截止/)
   assert.throws(() => runKey({ ...r, pick: 'c' }), /选择/)
   assert.throws(() => runKey({ ...r, schema: 'flux.run.v3' }), /旧记录/)
+})
+
+test('持续创作计划并行读取有上限，重复检查只取变化的版本', async () => {
+  const plans = Array.from({ length: 10 }, () => fixture().p)
+  const data = new Map(plans.map((plan, index) => [planKey(plan), { ...plan, rev: ref(index + 1) }]))
+  let active = 0, max = 0, reads = 0
+  const store = dailyStore({
+    encode: (value) => value.rev,
+    async call(method, bucket, key) {
+      if (method === 'listObjects') {
+        return { items: [...data].filter(([k]) => k.startsWith(key.prefix)).map(([k, p]) => ({ key: k, ...p.rev })) }
+      }
+      assert.equal(method, 'fetchObject')
+      reads++
+      max = Math.max(++active, max)
+      await new Promise((resolve) => setImmediate(resolve))
+      active--
+      return { json: async () => data.get(key) }
+    },
+  })
+  const list = await store.plans()
+  assert.equal(max, 4)
+  assert.deepEqual(list.map((p) => p.id), plans.map((p) => p.id))
+  await store.plans()
+  assert.equal(reads, plans.length)
+  const key = planKey(plans[2])
+  data.set(key, { ...plans[2], rev: ref(81), status: 'paused' })
+  assert.equal((await store.plans())[2].status, 'paused')
+  assert.equal(reads, plans.length + 1)
 })

@@ -5,6 +5,7 @@ const same = (a, b) => a?.version === b?.version && a?.obj_id === b?.obj_id
 export class Library {
   rows = new Map()
   conflicts = new Map()
+  priority = []
   migrated = false
   error = null
   constructor(db, os, saved = [], refresh = () => {}, blocked = () => false) {
@@ -134,22 +135,46 @@ export class Library {
       this.migrated = !failure
     }
     const ids = new Set(['draft', ...this.rows.keys(), ...heads.keys()])
-    for (const id of ids) {
-      if (this.error) throw this.error
+    const reads = new Set()
+    let stopped = false
+    const reconcile = async (id, reading = false) => {
       try {
         await this.reconcile(id, heads.get(id))
       } catch (e) {
         if (e.code === 'precondition_failed') {
-          const current = (await api.heads()).get(id)
-          await this.reconcile(id, current)
+          try {
+            const current = (await api.heads()).get(id)
+            if (reading && this.rows.get(id)?.pending) return
+            await this.reconcile(id, current)
+          } catch (retryError) {
+            stopped = true
+            failure = retryError
+          }
         } else {
           failure ??= e
-          if (
-            e.name === 'TypeError' || e.name === 'TimeoutError' || e.code === 'permission_denied' || e.halt
-          ) break
+          if (e.name === 'TypeError' || e.name === 'TimeoutError' || e.code === 'permission_denied' || e.halt) {
+            stopped = true
+          }
         }
       }
     }
+    for (const id of ids) {
+      if (this.error) throw this.error
+      if (stopped) break
+      const row = this.rows.get(id)
+      if (id !== 'draft' && !row?.pending && heads.has(id) && !same(row?.rev, heads.get(id))) reads.add(id)
+      else await reconcile(id)
+    }
+    const remaining = reads.values()
+    const download = async () => {
+      while (reads.size && !stopped && !this.error && !this.blocked()) {
+        const id = this.priority.find((key) => reads.has(key)) ?? remaining.next().value
+        reads.delete(id)
+        if (!this.rows.get(id)?.pending) await reconcile(id, true)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, reads.size) }, download))
+    if (this.error) throw this.error
     if (failure) throw failure
   }
   async reconcile(id, head) {
@@ -194,8 +219,8 @@ export class Library {
     if (row.card) row = { ...row, base }
     if (file) row = { ...row, file, original: undefined }
     const author = ['series', 'scene'].includes(row.kind) && !row.deleted ? this.os.remote.author : undefined
-    await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
-    this.refresh()
+    const saved = await this.store({ ...row, pending: false, attempt: null, legacy: false, author, rev })
+    this.refresh(saved.kind === 'draft' ? undefined : saved)
     if ((row.picture || row.video) && file && !row.deleted) {
       const day = new Date(row.date).toISOString().slice(0, 10)
       try {
