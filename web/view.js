@@ -99,13 +99,12 @@ function summary(text, k) {
   if (text.startsWith('一只背着小邮袋')) return '背着小邮袋的橘猫'
   return text.split('，')[0]
 }
-const time = (date) =>
-  new Date(date).toLocaleString('zh-CN', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+const time = new Intl.DateTimeFormat('zh-CN', {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+}).format
 
 export function showPicture(d) {
   const picture = $('#picture')
@@ -235,14 +234,46 @@ export function showPrompt(d, negative, favorite, count = 1) {
 }
 
 function tile(d, action, heading, caption, foot = '', cover = '', metered = false) {
-  const src = cover || source(d)
-  return `<article class="tile paper${cover ? ' picture-tile' : ''}">
-    <button ${action}>${
-    src ? `<img loading="lazy" src="${src}" alt="">` : `<div class="letter">${icon('type')}</div>`
+  return { action, heading, caption, foot, src: cover || source(d), picture: !!cover, metered }
+}
+
+let tiles = new Map(), tools = '', usageKey = ''
+function showTiles(grid, items) {
+  const next = new Map(items.map((item) => [item.action, item]))
+  for (const [key, old] of tiles) {
+    if (!next.has(key)) old.node.remove()
   }
-      <div class="details"><h3>${esc(heading)}</h3><p>${esc(caption)}</p>${metered ? '<span class="tile-usage"></span>' : ''}</div>
-    </button>${foot}
-  </article>`
+  let cursor = grid.firstElementChild
+  for (const item of items) {
+    const old = tiles.get(item.action)
+    const node = old?.node ?? document.createElement('article')
+    item.node = node
+    if (!old) {
+      node.innerHTML = `<button ${item.action}><div class="details"><h3></h3><p></p></div></button>`
+    }
+    if (item.picture !== old?.picture) node.className = 'tile paper' + (item.picture ? ' picture-tile' : '')
+    if (!old || !!old.src !== !!item.src) {
+      const button = node.firstElementChild
+      if (old) button.firstElementChild.remove()
+      button.insertAdjacentHTML('afterbegin', item.src
+        ? '<img loading="lazy" alt="">'
+        : `<div class="letter">${icon('type')}</div>`)
+    }
+    if (item.src && item.src !== old?.src) node.querySelector('img').src = item.src
+    if (item.heading !== old?.heading) node.querySelector('h3').textContent = item.heading
+    if (item.caption !== old?.caption) node.querySelector('p').textContent = item.caption
+    if (item.metered !== old?.metered) {
+      if (item.metered) node.querySelector('.details').insertAdjacentHTML('beforeend', '<span class="tile-usage"></span>')
+      else node.querySelector('.tile-usage')?.remove()
+    }
+    if (item.foot !== old?.foot) {
+      if (old?.foot) node.lastElementChild.remove()
+      if (item.foot) node.insertAdjacentHTML('beforeend', item.foot)
+    }
+    if (node !== cursor) grid.insertBefore(node, cursor)
+    cursor = node.nextElementSibling
+  }
+  tiles = next
 }
 function grouped(rows, key) {
   const groups = new Map()
@@ -318,7 +349,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
       <button data-act="favs" aria-pressed="${filter}">已收藏</button>
     </div>`
   const title = gallery ? '灵感库' : saved ? series || '我的系列' : '历史记录'
-  let items = '', pictures = []
+  let items, pictures = []
   if (gallery) {
     items = scenes.map((s) =>
       tile(
@@ -327,7 +358,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
         s.title,
         s.fields.style.zh.split('，')[0] + ' · ' + s.fields.scene.zh.split('，')[0],
       )
-    ).join('')
+    )
   } else {
     const rows = records.filter((r) =>
       saved
@@ -347,7 +378,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
           '',
           list.find((r) => r.cover)?.cover,
         )
-      ).join('')
+      )
     } else {
       const ordered = saved
         ? grouped(rows, (r) => r.picture?.batch ?? r.id).flatMap((group) =>
@@ -391,7 +422,7 @@ export function showLibrary(tab, records, series, filter, user, meter) {
           r.cover,
           !!(r.picture || r.video),
         )
-      ).join('')
+      )
     }
   }
   const blank = saved
@@ -399,18 +430,29 @@ export function showLibrary(tab, records, series, filter, user, meter) {
     : filter
     ? '点击提示词旁的星标，收藏喜欢的版本。'
     : '编辑配方后，这里会保留最近的创作。'
-  $('#library').innerHTML =
+  const header =
     `<div class="line lib-head"><div class="group">${
       saved && series ? small('back', '所有系列', 'back') : ''
     }<h1>${esc(title)}</h1>${saved && series ? small('rename', '重命名系列', 'edit') : ''}</div><div class="group">${actions}</div></div>` +
     (saved && user && records.some((r) => r.kind === 'series' && (r.picture || r.video || r.recipe.photo) && (!series || series === r.name))
       ? `<div class="dl-files"><span>原图和视频自动保存到「我的文件」<small>Apps / Flux / assets 下的 Pictures 和 Videos</small></span>${button('archive', '整理作品目录','small','gallery')}</div>`
       : '') +
-    (pictures.length ? '<section class="usage-panel" hidden></section>' : '') +
-    (items
-      ? `<div class="cards">${items}</div>`
-      : `<section class="blank paper">${icon(saved ? 'book' : 'history')}<p>${blank}</p>${
-        button('studio', '去创作', 'ink')
-      }</section>`)
-  if (pictures.length) showUsage($('#library .usage-panel'), meter, pictures, true)
+    (items.length ? '' : `<section class="blank paper">${icon(saved ? 'book' : 'history')}<p>${blank}</p>${
+      button('studio', '去创作', 'ink')
+    }</section>`)
+  if (tools !== header) {
+    $('#library-tools').innerHTML = header
+    tools = header
+  }
+  const grid = $('#library .cards')
+  showTiles(grid, items)
+  const key = JSON.stringify(pictures.map((r) => [r.id, !!r.card, !!r.video, (r.video ?? r.picture).taskId, r.video?.usage]))
+  if (key !== usageKey) {
+    $('#library .usage-panel')?.remove()
+    if (pictures.length) {
+      grid.insertAdjacentHTML('beforebegin', '<section class="usage-panel" hidden></section>')
+      showUsage($('#library .usage-panel'), meter, pictures, true)
+    }
+    usageKey = key
+  }
 }

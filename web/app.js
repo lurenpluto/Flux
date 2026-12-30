@@ -20,7 +20,7 @@ let library, records = [], parent = null, busy = false, again = false, timer, pr
 const undo = [], redo = []
 const popup = $('#popup')
 const settingsDialog = $('#settings')
-let painter, films, daily, poetry
+let painter, films, daily, poetry, libraryTimer
 const editing = () => modalOpen() || $('#director').open || $('#share').open || $('#paint').open || $('#film').open
 const modalOpen = () => popup.open || settingsDialog.open || $('#daily-edit').open || $('#decision').open ||
   $('#poem-card').open || $('#poem-book').open
@@ -58,20 +58,32 @@ function status() {
     : lastSync
     ? '已同步'
     : '连接中'
+  const description = os.user + ' · ' + title
+  if (el.title === description) return
   el.className = failed || conflicts || library?.waiting
     ? 'warning'
     : busy || library.pending
     ? 'pending'
     : 'online'
-  el.title = os.user + ' · ' + title
+  el.title = description
   el.replaceChildren(document.createElement('span'), title)
 }
 function refreshPrompt() {
   showPrompt(d, negative, !!historyRow()?.star, poetry?.session(d)?.count)
 }
-function refresh(row) {
-  records = library.records
-  $('#scene-total').textContent = library.scenes.length || ''
+function drawLibrary() {
+  clearTimeout(libraryTimer)
+  libraryTimer = undefined
+  if (tab === 'daily' || tab === 'studio') return
+  if (series && !records.some((r) => r.kind === 'series' && r.name === series)) series = ''
+  showLibrary(tab, records, series, filter, os.user, os.usage)
+}
+function refresh(row, syncing = false) {
+  const change = syncing && row
+  const visibleChange = !change || (change.kind === tab &&
+    (!series || change.name === series || byId(change.id)?.name === series))
+  if (!change || change.kind === 'series' || change.kind === 'history') records = library.records
+  if (!change || change.kind === 'scene') $('#scene-total').textContent = library.scenes.length || ''
   painter?.refresh()
   if (row?.id === 'draft' && library.rows.get('draft')?.recipe === row.recipe) {
     d = row.recipe
@@ -83,9 +95,12 @@ function refresh(row) {
     if (tab === 'studio') render()
   }
   if (tab === 'history' || tab === 'series') {
-    if (series && !records.some((r) => r.kind === 'series' && r.name === series)) series = ''
-    showLibrary(tab, records, series, filter, os.user, os.usage)
-  } else if (tab === 'studio') refreshPrompt()
+    if (!visibleChange) return
+    if (syncing) {
+      status()
+      libraryTimer ??= setTimeout(drawLibrary, 350)
+    } else drawLibrary()
+  } else if (tab === 'studio' && (!row || row.id === snapshot)) refreshPrompt()
 }
 function schedule(delay = 550) {
   if (!os.remote || !library || library.error || library.waiting) return
@@ -99,7 +114,7 @@ function synchronize() {
   }
   if (!library || library.waiting || library.error || modalOpen()) return
   busy = syncLibrary()
-  status()
+  if (!lastSync || library.pending || !library.migrated) status()
   return busy
 }
 async function syncLibrary() {
@@ -116,6 +131,7 @@ async function syncLibrary() {
     problem = e.code ? '存储请求失败（' + e.code + '）' : e.message || '请检查网络和 BuckyOS 登录状态'
   } finally {
     busy = false
+    if (libraryTimer) drawLibrary()
     status()
     if (again) {
       again = false
@@ -143,14 +159,14 @@ function syncDialog() {
   }
   ui.account(os, library?.error?.message || problem, lastSync, library?.pending)
 }
-function notifySaved(row) {
-  if (!library) return
+function writeLocal(row) {
   const writing = library.edit(row)
   status()
-  writing.then(() => schedule()).catch((e) => {
-    status()
-    warn(e)
-  })
+  return writing.finally(status)
+}
+function notifySaved(row) {
+  if (!library) return
+  writeLocal(row).then(() => schedule()).catch(warn)
 }
 function drop(id) {
   const row = byId(id)
@@ -212,7 +228,7 @@ function navigate(name, group = '') {
   $('#library').hidden = name === 'studio' || name === 'daily'
   daily.enter(name === 'daily')
   if (name === 'studio') render()
-  else if (name !== 'daily') showLibrary(tab, records, series, filter, os.user, os.usage)
+  else if (name !== 'daily') drawLibrary()
   globalThis.scrollTo(0, 0)
 }
 function update(next, track = true, addHistory = true, restoreId = '', origin = parent) {
@@ -287,7 +303,7 @@ function toggleStar(row) {
     draft()
     refreshPrompt()
     ui.toast(row.star ? '已收藏到历史记录' : '已取消收藏')
-  } else showLibrary(tab, records, series, filter, os.user, os.usage)
+  } else drawLibrary()
 }
 function nameDraft(recipe, title) {
   if (recipe === d && d.title !== title) tweak({ title })
@@ -306,11 +322,7 @@ async function save(name) {
   if (!db) throw Error('浏览器存储不可用，请先导出创作包')
   const current = d
   const r = { id: crypto.randomUUID(), kind: 'series', date: timestamp(), recipe: { ...d, title: name }, name, parent }
-  try {
-    await library.edit(r)
-  } finally {
-    status()
-  }
+  await writeLocal(r)
   records = library.records
   nameDraft(current, name)
   schedule(0)
@@ -340,8 +352,7 @@ function settings(stage = 'vision', after) {
     if (!db || !library) throw Error('浏览器存储不可用，暂时无法保存设置')
     const id = 'ai-' + k
     if (library.conflicts.has(id)) throw Error('这一步的设置存在冲突，请先从同步状态中选择一个版本')
-    await library.edit({ id, kind: 'ai', choice })
-    status()
+    await writeLocal({ id, kind: 'ai', choice })
   }, () => {
     if (after) after()
     else ui.toast('AI 设置已保存，下次调用生效')
@@ -454,8 +465,7 @@ const actions = {
     const r = byId(b.dataset.id)
     return ui.remove(r, os.user, () => {
       drop(r.id)
-      if (series && !records.some((t) => t.kind === 'series' && t.name === series)) series = ''
-      showLibrary(tab, records, series, filter, os.user, os.usage)
+      drawLibrary()
     })
   },
   export: () => ui.exportWork(d),
@@ -475,6 +485,10 @@ const actions = {
 }
 async function handle(b) {
   const { act, tab: next, field, format, level, lang, scene, color, open, series: name } = b.dataset
+  if ((open || b.dataset.id) && b.closest('#library') && !byId(open || b.dataset.id)) {
+    drawLibrary()
+    return ui.toast('这条记录已在其他设备移除')
+  }
   if (next) navigate(next)
   else if (scene) choose(scenes.find((s) => s.id === scene))
   else if (field === 'story' && poetry.session(d)) poetry.start(null, true, true)
@@ -520,7 +534,7 @@ async function boot() {
   } else if (os.login) $('#account').replaceChildren(document.createElement('span'), '登录 BuckyOS')
   try {
     db = await database(os.scope)
-    library = new Library(db, os, await db.all(), refresh, modalOpen)
+    library = new Library(db, os, await db.all(), (row) => refresh(row, !!busy), modalOpen)
     records = library.records
     const active = library.rows.get('draft')
     if (active) {
@@ -585,8 +599,11 @@ async function boot() {
   if (library && os.remote) {
     if (library.waiting) syncDialog()
     else schedule(0)
-    for (const event of ['online', 'focus']) globalThis.addEventListener(event, () => schedule(60))
-    document.addEventListener('visibilitychange', () => schedule(0))
+    const resume = () => {
+      if (!document.hidden) schedule(120)
+    }
+    for (const event of ['online', 'focus']) globalThis.addEventListener(event, resume)
+    document.addEventListener('visibilitychange', resume)
     for (const el of [settingsDialog, popup, $('#poem-book'), $('#poem-card')]) el.addEventListener('close', () => schedule(200))
     setInterval(() => {
       if (!document.hidden && !busy) schedule(0)

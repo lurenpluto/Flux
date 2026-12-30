@@ -189,7 +189,11 @@ export async function settingsUI(a, b) {
   await b.status('同步异常')
   await act('settings')
   await el('#skill-name').fill('设备甲的构图')
-  await click('#pref-save')
+  const onSave = await el('#pref-save').evaluate((button) => {
+    button.click()
+    return document.querySelector('#account').textContent
+  })
+  assert.match(onSave, /待同步|同步中/)
   await a.status('已同步')
   b.state.offline = false
   await b.wake()

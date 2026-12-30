@@ -6,6 +6,10 @@ Flux 是面向 BuckyOS 的灵感画室。从内置素材、参考图、一句话
 
 0.5.3 增加识图命名、系列改名和「按原文作画」。在配方顶部点系列名，可选择新作品要保存的位置。保存配方和生成图片是两个独立操作。
 
+## 0.7.4 · 同步时继续浏览作品
+
+从新设备打开「我的系列」时，先显示本机已有的作品。OOD 的更新分批补进列表，已显示的图片在封面不变时保持原样。系列张数、收藏和同步状态可以单独更新。「历史记录」也使用相同的显示方式。切回前台后仍会检查更新，记录没有变化时，右上角的「已同步」保持稳定。
+
 ## 0.7.3 · 从通知打开作品
 
 每日诗画、故事连载、普通计划和失败通知统一使用 BuckyOS 的[应用内相对地址](https://github.com/buckyos/buckyos/blob/main/sdk/zh_CN/app-notify.md#sourcelink-怎么写)。点击「打开相关页面」，桌面会用当前账号启动 Flux 并定位到对应记录。已创建的计划和已收到的连载投票继续有效。
@@ -285,7 +289,7 @@ npm run pack:ood
 npm run deploy
 ```
 
-已有本次打好的 `dapp_dist/flux-0.7.3.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 构建、打包和安装。未签名开发包沿用原应用身份、三个桶、单个 script 子包和可选的本人通知写权限 `msg-center/notify`。部署不发布到仓库。要额外验证 Workflow 单次任务，请用 `npm run deploy:verify`（Node.js 22.18+），无需先单独部署。
+已有本次打好的 `dapp_dist/flux-0.7.4.pikg` 时可直接运行 `npm run deploy`。也可以执行 `node scripts/deploy-ood.mjs --build` 构建、打包和安装。未签名开发包沿用原应用身份、三个桶、单个 script 子包和可选的本人通知写权限 `msg-center/notify`。部署不发布到仓库。要额外验证 Workflow 单次任务，请用 `npm run deploy:verify`（Node.js 22.18+），无需先单独部署。
 
 部署脚本在终端隐藏输入密码，向本机 Verify Hub 申请 10 分钟的 Control Panel 会话。临时会话文件放在 `.local/` 下权限受限的临时目录中，结束时清理。预检会比对应用身份、所有者、安装计划、包内容和权限。安装后检查目标版本和摘要，再经本机 HTTPS 网关检查首页、脚本、SDK、运行版本和计划扫描状态，打印实际访问地址。可用 `npm run probe` 单独检查。未确认就绪时先检查 BuckyOS 中的安装任务，避免重复提交。
 

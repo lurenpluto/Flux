@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { serve } from '../scripts/serve.mjs'
 import { cardUI } from './card-ui.mjs'
+import { libraryUI } from './library-ui.mjs'
 import { poetryUI } from './poetry-ui.mjs'
 import { scenes } from '../web/catalog.js'
 
@@ -23,6 +24,7 @@ await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
 const errors = []
 try {
+  await libraryUI(browser, origin)
   const p = await browser.newPage({
     viewport: { width: 1440, height: 960 },
     permissions: ['clipboard-read', 'clipboard-write'],
