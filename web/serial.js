@@ -1,3 +1,4 @@
+import { matchesDailyLink } from './links.js'
 import { handoff, scope } from './recipe.js'
 
 export const routes = ['a', 'b', 'auto']
@@ -127,7 +128,7 @@ export function readEpisode(data, context) {
 export function readVote(view, r, user, zone) {
   if (
     !r.ballot || view?.notify_id !== r.ballot.id || view.kind !== 'input' ||
-    view.to_user !== user || view.source?.link !== 'https://flux.' + zone + '/?daily=' + r.image.id
+    view.to_user !== user || !matchesDailyLink(view.source?.link, r.image.id, zone)
   ) throw Error('通知与连载章节不匹配')
   const answer = view.result
   const submitted = answer?.submitted_at ?? view.closed_at_ms

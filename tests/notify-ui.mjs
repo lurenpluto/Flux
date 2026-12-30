@@ -9,6 +9,7 @@ import { readVote } from '../web/serial.js'
 const desktop = resolve(process.env.FLUX_DESKTOP || '../buckyos/src/frame/desktop')
 const { chromium } = createRequire(import.meta.url)(join(desktop, 'node_modules/@playwright/test'))
 const sdk = process.env.BUCKYOS_SDK_TOOL || '/opt/buckyos/libexec/buckyos-tool'
+const { systemAppUrl } = await import(join(sdk, 'dist/open-app.mjs'))
 const { exports } = JSON.parse(await readFile(join(sdk, 'package.json')))
 const alias = Object.entries(exports).filter(([, v]) => v.import).map(([name, v]) => ({
   find: new RegExp('^buckyos' + name.slice(1) + '$'),
@@ -52,7 +53,10 @@ try {
     logLevel: 'error',
     resolve: { alias },
     esbuild: { jsx: 'automatic' },
-    optimizeDeps: { entries: [], include: ['react', 'react-dom/client', 'react/jsx-runtime', 'lucide-react'] },
+    optimizeDeps: {
+      entries: [],
+      include: ['react', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react', 'zod'],
+    },
     server: { host: '127.0.0.1', port: 0, fs: { allow: [desktop, sdk] }, hmr: false },
     plugins: [{
       name: 'flux-card-test',
@@ -103,7 +107,7 @@ try {
       },
     }
     const data = {
-      ...notice({ name: '云鲸茶馆' }, r, 'alice', 'test.example'),
+      ...notice({ name: '云鲸茶馆' }, r, 'alice'),
       notify_id: 'ticket-' + r.id,
       task_id: 'task-' + r.id,
       status: key === 'expired' ? 'expired' : 'open',
@@ -113,7 +117,11 @@ try {
     const card = page.locator('[data-notify-id="' + data.notify_id + '"][data-status="' + data.status + '"]')
     await card.waitFor()
     assert.match(await card.getByTestId('notify-title').innerText(), /星光茶杯/)
-    assert.equal(await card.getByTestId('notify-link').getAttribute('href'), data.source.link)
+    const expected = systemAppUrl(url, { app: 'flux.lurenpluto.bns.did', path: '/?daily=' + r.image.id })
+    const link = card.getByTestId('notify-link')
+    assert.equal(await link.getAttribute('href'), '/app/flux.lurenpluto.bns.did?daily=' + r.image.id)
+    assert.equal(await link.evaluate((a) => a.href), expected)
+    assert.equal(await link.getAttribute('target'), null)
     if (key === 'expired') {
       assert.equal(await card.getByTestId('notify-option').count(), 0)
       assert.equal(readVote(data, r, 'alice', 'test.example'), undefined)

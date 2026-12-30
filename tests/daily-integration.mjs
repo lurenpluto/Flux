@@ -62,7 +62,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
       const info = await fetch(addr + '/runtime.json').then((res) => res.json()).catch(() => null)
       if (info?.scheduler === 'unavailable') throw Error('scheduler unavailable')
       if (info?.scheduler === 'ready') {
-        assert.equal(info.version, '0.7.1')
+        assert.equal(info.version, '0.7.3')
         for (
           const path of [
             '/',
@@ -71,6 +71,7 @@ async function withWorker(endpoint, token, appSession, assertion, run, behavior 
             '/daily-ui.js',
             '/daily-review.js',
             '/serial.js',
+            '/links.js',
             '/daily.css',
           ]
         ) {
@@ -128,7 +129,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
     row.rev = await old.remote.write(row, await old.remote.prepare(row))
     const reloaded = await api.remote.read(row.id, row.rev)
     assert.deepEqual(reloaded.recipe, row.recipe)
-    console.log('PASS 0.3.2 static Web wrote the source, 0.7.1 verified its identity and recipe')
+    console.log('PASS 0.3.2 static Web wrote the source, 0.7.3 verified its identity and recipe')
   } else row.rev = await api.remote.write(row, await api.remote.prepare(row))
   const store = api.remote.daily
   const originalPlan = createPlan(
@@ -591,7 +592,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
           kind: 'input',
           to_user: 'alice',
           status: 'answered',
-          source: { link: 'https://flux.test.example/?daily=' + image },
+          source: { link: '/app/flux.lurenpluto.bns.did?daily=' + image },
           result: { action: 'answer', values: { option: 'a' }, submitted_at: Date.now() },
         }
       }
@@ -609,7 +610,7 @@ export async function dailyTest(api, endpoint, token, appSession, syncUI, assert
           kind: 'input',
           to_user: 'alice',
           status: 'open',
-          source: { app_id: 'flux.lurenpluto.bns.did', link: 'https://flux.test.example/?daily=' + image },
+          source: { app_id: 'flux.lurenpluto.bns.did', link: '/app/flux.lurenpluto.bns.did?daily=' + image },
         }
       }
     }, story.image.id)

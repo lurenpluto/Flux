@@ -77,7 +77,7 @@ async function main() {
   const open = new Set<string>()
   try {
     const run = sample(true)
-    const request = notice(plan, run, owner, zone)
+    const request = notice(plan, run, owner)
     await log('notify.send input')
     const first = await box.notifySend(request)
     open.add(first.notify_id)
@@ -102,7 +102,7 @@ async function main() {
     assert.equal(again.result?.values?.option, choice)
     await log('answer preserved on replay')
     open.delete(first.notify_id)
-    const expiring = await box.notifySend(notice(plan, sample(false), owner, zone))
+    const expiring = await box.notifySend(notice(plan, sample(false), owner))
     open.add(expiring.notify_id)
     await log('expiry test', '第二条请勿回答')
     view = expiring

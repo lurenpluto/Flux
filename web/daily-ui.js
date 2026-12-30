@@ -1,3 +1,4 @@
+import { dailyLink } from './links.js'
 import { dailyReview, errorTitle, noticeStatus, retryTitle } from './daily-review.js'
 import { ask, modal } from './dialogs.js'
 import { decisionText, lastEpisode, routeOptions } from './serial.js'
@@ -9,6 +10,7 @@ import {
   canPick,
   canRetry,
   createPlan,
+  dailyTarget,
   localTime,
   meteredCalls,
   newRun,
@@ -333,7 +335,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       r.kind === 'series' && r.recipe.format === 'image' && r.rev && !r.pending && !library.conflicts.has(r.id)
     ) ?? []
   const find = (id) => library?.rows.get(id)
-  const deepLink = new URLSearchParams(location.search).get('daily')
+  const deepLink = dailyTarget(location.search)
   let cards = [], timer, revision = '', active = false, sequence = 0, working = false, focus = deepLink
   const today = (p) => localTime(p.zone).day
   const warn = (e) =>
@@ -654,6 +656,27 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
       b.innerHTML = title
     }
   }
+  function invitation(ready) {
+    if (deepLink && os.login && window.top === window && location.origin === 'https://flux.' + os.zone) {
+      return `<h2>查看通知中的创作记录</h2>
+        <p>此浏览器尚未连接 Flux。通过 BuckyOS 打开后，将回到这条记录。</p>
+        <a class="btn primary" href="${esc('https://' + os.zone + dailyLink(deepLink))}">通过 BuckyOS 打开</a>`
+    }
+    return `<h2>每天，等一幅新画</h2>
+        <p>${
+      store
+        ? '选一份配方持续创作，连载一个故事，或让 OOD 每天选一首诗，画成一幅画。'
+        : '登录 BuckyOS 后，选择已同步的图片配方。即使关闭页面，OOD 也能按时创作并通知你。'
+    }</p>
+        ${store ? action('poetry', '每日诗画', 'book', ready ? '' : 'primary') : ''} ${
+      ready && store
+        ? action('new', '新建计划', 'plus', 'primary')
+        : store ? '' : os.login
+        ? button('account', '登录 BuckyOS', 'primary')
+        : button('studio', '去创作台', 'primary')
+    }
+        ${!ready && store ? '<small>每日诗画使用已同步的场景。普通计划和故事连载需先同步一份图片配方。</small>' : ''}`
+  }
   function draw(runtime) {
     const open = new Set([...host.querySelectorAll('details[open]')].map((n) => n.dataset.log))
     const ready = records().length > 0
@@ -677,20 +700,7 @@ export function dailyUI({ os, library, preference, navigate, synchronize, toast,
           records().some((r) => r.picture) ? action('archive', '整理作品目录', 'gallery') : ''
         }</div>`
         : `<section class="dl-invite paper">
-          <div><span class="dl-symbol">${icon('loop')}</span><h2>每天，等一幅新画</h2>
-            <p>${
-          store
-            ? '选一份配方持续创作，连载一个故事，或让 OOD 每天选一首诗，画成一幅画。'
-            : '登录 BuckyOS 后，选择已同步的图片配方。即使关闭页面，OOD 也能按时创作并通知你。'
-        }</p>
-            ${store ? action('poetry', '每日诗画', 'book', ready ? '' : 'primary') : ''} ${
-          ready && store
-            ? action('new', '新建计划', 'plus', 'primary')
-            : store ? '' : os.login
-            ? button('account', '登录 BuckyOS', 'primary')
-            : button('studio', '去创作台', 'primary')
-        }
-            ${!ready && store ? '<small>每日诗画使用已同步的场景。普通计划和故事连载需先同步一份图片配方。</small>' : ''}</div>
+          <div><span class="dl-symbol">${icon('loop')}</span>${invitation(ready)}</div>
           <div class="dl-samples" aria-hidden="true">${
           ['forest', 'canal', 'snow'].map((id) => `<img src="./scenes/${id}.webp" alt="">`).join('')
         }</div>

@@ -5,6 +5,7 @@ import {
   canChangeModel,
   canRetry,
   createPlan,
+  dailyTarget,
   due,
   localTime,
   meteredCalls,
@@ -140,7 +141,7 @@ function fixture(patch = {}) {
     },
   }
   const notify = async (p, r) => {
-    const payload = notice(p, r, 'alice', 'test.example')
+    const payload = notice(p, r, 'alice')
     calls.push({ stage: r.state === 'failed' ? 'failure' : 'notify', key: payload.idempotency_key, payload })
     return { notify_id: r.id, kind: payload.kind }
   }
@@ -348,8 +349,8 @@ test('记录每一步的起止时间和错误，先持久化失败再通知，�
   assert.match(first.payload.prompt.message, /生成图片失败.*衍生配方/)
   assert(!JSON.stringify(first.payload).includes('600s'))
   assert.equal(first.payload.to_user, 'alice')
-  assert.equal(first.payload.source.link, 'https://flux.test.example/?daily=' + r.image.id)
-  assert.notEqual(first.key, notice(f.p, { ...r, state: 'done' }, 'alice', 'test.example').idempotency_key)
+  assert.equal(first.payload.source.link, '/app/flux.lurenpluto.bns.did?daily=' + r.image.id)
+  assert.notEqual(first.key, notice(f.p, { ...r, state: 'done' }, 'alice').idempotency_key)
   await f.tick()
   assert.equal(f.calls.filter((c) => c.stage === 'failure').length, 1)
   await f.daily.save({ ...r, timeline: r.timeline.map((e) => e.notice ? { ...e, notice: 'pending' } : e) })
@@ -1022,7 +1023,7 @@ test('互动通知回执丢失后可按原键和截止时间重发，保留原�
   const f = serialized()
   let original
   await f.tick(0, async (p, r) => {
-    original = notice(p, r, 'alice', 'test.example')
+    original = notice(p, r, 'alice')
     return {}
   })
   const [failed] = await f.daily.runs()
@@ -1068,6 +1069,21 @@ test('未保存的草稿不进入下一章，文案失败后的已保存章节�
   assert.equal(next.context.via, 'auto')
 })
 
+test('通知请本区桌面打开 Flux，链接只带应用和对应的作品路径', () => {
+  const image = { id: crypto.randomUUID() }
+  const daily = { image, day: '2026-12-29', state: 'done', id: crypto.randomUUID() }
+  for (const run of [daily, { ...daily, state: 'failed', step: 'image', timeline: [] }]) {
+    const { source } = notice({ name: '测试' }, run, 'alice')
+    assert.equal(source.link, '/app/flux.lurenpluto.bns.did?daily=' + image.id)
+    const link = new URL(source.link, 'https://test.example/messagehub?notify=123')
+    assert.equal(link.origin, 'https://test.example')
+    assert.equal(dailyTarget(link.search), image.id)
+  }
+  assert.equal(dailyTarget('?daily=../'), null)
+  assert.equal(dailyTarget('?daily=' + image.id + '&daily=' + crypto.randomUUID()), null)
+  assert.equal(dailyTarget(''), null)
+})
+
 test('互动选择校验来源与截止时间，不能把普通执行记录改成连载', async () => {
   const f = serialized()
   await f.tick()
@@ -1083,7 +1099,24 @@ test('互动选择校验来源与截止时间，不能把普通执行记录改�
     () => readVote({ ...view, source: { link: 'https://another.example/' } }, r, 'alice', 'test.example'),
     /不匹配/,
   )
-  assert.equal(readVote({ ...view, closed_at_ms: r.ballot.until - 100 }, r, 'alice', 'test.example'), 'b')
+  const answered = { ...view, closed_at_ms: r.ballot.until - 100 }
+  const read = (link) => readVote({ ...answered, source: { link } }, r, 'alice', 'test.example')
+  const current = view.source.link
+  const desktop = 'https://test.example/?open-app=flux.lurenpluto.bns.did&path=%2F%3Fdaily%3D' + r.image.id
+  const direct = 'https://flux.test.example/?daily=' + r.image.id
+  assert.equal(current, '/app/flux.lurenpluto.bns.did?daily=' + r.image.id)
+  assert.throws(() => read('https://other.example' + current), /不匹配/)
+  for (const link of [current, desktop]) {
+    assert.throws(() => read(link.replace('flux.lurenpluto.bns.did', 'other.bns.did')), /不匹配/)
+  }
+  for (const link of [desktop, direct]) {
+    assert.throws(() => read(link.replace('test.example', 'other.example')), /不匹配/)
+  }
+  for (const link of [current, desktop, direct]) {
+    assert.equal(read(link), 'b')
+    assert.throws(() => read(link.replace(r.image.id, crypto.randomUUID())), /不匹配/)
+    assert.throws(() => read(link + '&path=/'), /不匹配/)
+  }
   assert.throws(() => runKey({ ...r, askUntil: r.askUntil + 1 }), /截止/)
   assert.throws(() => runKey({ ...r, pick: 'c' }), /选择/)
   assert.throws(() => runKey({ ...r, schema: 'flux.run.v3' }), /旧记录/)

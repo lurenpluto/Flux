@@ -204,6 +204,7 @@ export async function probe() {
       ['daily.js', 'flux.run.v4'],
       ['serial.js', 'chapterInstruction'],
       ['daily-ui.js', 'captionNotes'],
+      ['links.js', '/app/'],
       ['daily-review.js', 'dl-watch'],
       ['daily.css', 'dl-plan'],
       ['aicc.js', 'lookupInference'],

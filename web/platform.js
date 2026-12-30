@@ -1,3 +1,4 @@
+import { APP } from './links.js'
 import { connectFrame } from './system-share.js'
 import { workspace } from './workspace.js'
 import { readVote } from './serial.js'
@@ -12,13 +13,14 @@ import { aspects, pair } from './catalog.js'
 import { fromImage, handoff, source } from './recipe.js'
 import { objectStore, validate } from './objects.js'
 
-export const APP = 'flux.lurenpluto.bns.did'
+export { APP }
+
 export async function connect() {
   if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return {}
   const { buckyos, bucket, ndn, ndm } = await import('./sdk/browser.mjs')
   await buckyos.initBuckyOS(APP)
   const account = await buckyos.getAccountInfo()
-  if (!account?.user_id) return { login: () => buckyos.login() }
+  if (!account?.user_id) return { zone: buckyos.getZoneHostName(), login: () => buckyos.login() }
   const sdk = await import('./sdk/app-frame.mjs').catch(() => null)
   const frame = connectFrame(sdk, buckyos.getZoneHostName(), APP)
   return services(buckyos, bucket, account.user_id, ndn, ndm, undefined, frame)

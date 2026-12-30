@@ -164,9 +164,12 @@ globalThis.fetch = async (url, init) => {
       calls.push('publish')
     } else throw Error('unexpected station request')
   } else if (
-    method === 'notify.send' && params.to_user === 'alice' && params.idempotency_key.startsWith('flux-') &&
-    params.source.link.startsWith('https://flux.test.example/?daily=')
+    method === 'notify.send' && params.to_user === 'alice' && params.idempotency_key.startsWith('flux-')
   ) {
+    const prefix = '/app/' + Deno.env.get('BUCKYOS_APP_ID') + '?daily='
+    if (!params.source.link.startsWith(prefix) || !/^[0-9a-f-]{36}$/.test(params.source.link.slice(prefix.length))) {
+      throw Error('wrong notification target')
+    }
     if (mode === 'serial') {
       const control = params.prompt.controls?.[0]
       if (

@@ -10,6 +10,7 @@ import {
   shareAudience,
   steps,
 } from '../web/daily.js'
+import { dailyLink } from '../web/links.js'
 import { occasions } from '../web/poetry-calendar.js'
 import { dailyRecipe, fullPoem, poemCard, selectionTask } from '../web/daily-poem.js'
 import { chapterContext, chapterInstruction, lastEpisode, question, readEpisode } from '../web/serial.js'
@@ -28,7 +29,7 @@ const safeReason = (e) => {
   return message.slice(0, 200)
 }
 
-export function notice(p, r, owner, zone) {
+export function notice(p, r, owner) {
   const failed = r.state === 'failed'
   const input = !failed && r.episode && r.askUntil
   const labels = r.poem && r.config?.poetry?.seasonal !== false ? occasions(r.day) : []
@@ -57,7 +58,7 @@ export function notice(p, r, owner, zone) {
       : { prompt: { title, message: r.poem && !failed ? fullPoem(r.poem) + '\n\n' + message : message } }),
     source: {
       operation: input ? '故事连载' : r.poem ? '每日诗画' : '持续创作',
-      link: 'https://flux.' + zone + '/?daily=' + r.image.id,
+      link: dailyLink(r.image.id),
     },
     idempotency_key: 'flux-' + r.id + (failed ? '-failure-' + r.timeline.length : ''),
   }

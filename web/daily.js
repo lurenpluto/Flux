@@ -8,6 +8,12 @@ import { keys, visible } from './recipe.js'
 import { initial, validateChoice } from './preferences.js'
 
 const uuid = (s) => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s)
+
+export function dailyTarget(search) {
+  const ids = new URLSearchParams(search).getAll('daily')
+  return ids.length === 1 && uuid(ids[0]) ? ids[0] : null
+}
+
 const work = (s) => typeof s === 'string' && /^jobj:[0-9a-f]{64}$/.test(s)
 const date = (s) =>
   typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) &&
